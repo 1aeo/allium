@@ -878,5 +878,78 @@ class TestObsoleteOperatorRanking(unittest.TestCase):
             html.index('by consensus weight'),
         )
 
+def _ratio_relay(index, contact, country, asn):
+    """One relay for the avg_aroi_per_as ordering test."""
+    return {
+        'fingerprint': f'{index}' * 40,
+        'nickname': f'r{index}',
+        'contact': contact,
+        'or_addresses': [f'192.0.2.{index}:9001'],
+        'observed_bandwidth': 1000000,
+        'consensus_weight': 100,
+        'flags': ['Running', 'Valid'],
+        'running': True,
+        'country': country,
+        'country_name': country,
+        'as': asn,
+        'as_name': asn,
+        'first_seen': '2024-01-01 00:00:00',
+        'last_seen': '2026-11-28 00:00:00',
+        'last_restarted': '2026-11-01 00:00:00',
+        'platform': 'Tor 0.4.8.12 on Linux',
+        'version': '0.4.8.12',
+        'recommended_version': True,
+    }
+
+
+def _ratio_relay_set(tmp_path, **enrich):
+    """Bandwidth enrichment with one leaderboard operator and two contacts."""
+    relay_set = Relays(
+        output_dir=str(tmp_path),
+        onionoo_url='https://onionoo.example.invalid/details',
+        relay_data={
+            'relays_published': '2026-11-28 00:00:00',
+            'relays': [
+                _ratio_relay(1, 'operator@example.com', 'de', 'AS1'),
+                _ratio_relay(2, 'x', 'us', 'AS2'),
+            ],
+        },
+        filter_downtime_days=0,
+        mp_workers=0,
+        defer_leaderboards=True,
+    )
+    relay_set.enrich_with_api_data(
+        bandwidth_data={'relays': [], 'relays_published': '2026-11-28 00:00:00'},
+        **enrich,
+    )
+    return relay_set
+
+
+def test_bandwidth_health_uses_leaderboard_operator_count(tmp_path):
+    """avg_aroi_per_as uses the leaderboard count, not every contact group.
+
+    The short contact is a contact group and not an AROI operator. Health
+    runs before the boards exist, so the ratio has to be refreshed after.
+    """
+    relay_set = _ratio_relay_set(tmp_path)
+    health = relay_set.json['network_health']
+    operators = relay_set.json['aroi_leaderboards']['summary']['total_operators']
+    assert operators == 1
+    assert len(relay_set.json['sorted']['contact']) == 2
+    assert health['avg_aroi_per_as'] == round(operators / health['unique_as_count'], 1)
+
+
+def test_exit_dns_failure_still_uses_leaderboard_operator_count(tmp_path, monkeypatch):
+    """A failed exit-DNS refresh must not leave the pre-leaderboard ratio."""
+    def _boom(self):
+        raise RuntimeError('dns failed')
+
+    monkeypatch.setattr(Relays, '_attach_exit_dns_health_data', _boom)
+    relay_set = _ratio_relay_set(tmp_path, exit_dns_health_data={'results': []})
+    health = relay_set.json['network_health']
+    operators = relay_set.json['aroi_leaderboards']['summary']['total_operators']
+    assert health['avg_aroi_per_as'] == round(operators / health['unique_as_count'], 1)
+
+
 if __name__ == '__main__':
     unittest.main() 

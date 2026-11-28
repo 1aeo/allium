@@ -167,17 +167,22 @@ class Relays:
           2. sort_by_observed_bandwidth         8. Uptime processing
           3. trim_platform                      9. Bandwidth processing
           4. add_hashed_contact                10. Overload evaluation
-          5. preprocess_template_data          11. Health metrics (uptime + bandwidth)
+          5. preprocess_template_data          11. Health metrics (uptime + bandwidth totals)
           6. categorize                        12. Leaderboards (reads health totals)
-             propagate_as_rarity               13. Collector consensus evaluation
-             generate_aroi_leaderboards        14. Family support types + descriptor sets
-               (skipped when enrichment        15. Exit DNS, then health again
-                will rebuild them)             16. Pre-compute contact page data
-             generate_smart_context            17. Pre-compute family page data
+             propagate_as_rarity               13. Health again, unless exit DNS will
+             generate_aroi_leaderboards           replace it (avg_aroi_per_as)
+               (skipped when enrichment        14. Collector consensus evaluation
+                will rebuild them)             15. Family support types + descriptor sets
+             generate_smart_context            16. Exit DNS, then health again
+                                               17. Pre-compute contact page data
+                                               18. Pre-compute family page data
 
         Processing order matters:
         - Uptime and bandwidth BEFORE leaderboards (they reuse per-relay fields)
-        - Health BEFORE leaderboards (leaderboards read network_total_data_by_period)
+        - One health pass BEFORE leaderboards (they read network_total_data_by_period)
+        - Another health pass AFTER leaderboards when exit DNS will not run one:
+          avg_aroi_per_as is fixed from the operator count before validation
+          replaces that count
         - Overload evaluation BEFORE the health pass that publishes overload counts
         - ALL data processing BEFORE precompute (contact/family pages depend on everything)
         """
@@ -215,12 +220,11 @@ class Relays:
         self.overload_evaluated_at = time.time()
         self._overload_evaluated = False
 
-        # Steps 8-14: Attach uptime and bandwidth, then build leaderboards and
-        # health once from the finished fields. Health replaces any earlier
-        # result, and the leaderboards read network_health totals, so the
-        # bandwidth path does both after bandwidth is attached. An uptime-only
-        # run still builds them here. A failed bandwidth pass rebuilds from
-        # the uptime fields so those are not dropped.
+        # Steps 8-14: Attach uptime and bandwidth, then build leaderboards.
+        # Health runs before the boards so they can read network totals, and
+        # again afterwards when exit DNS will not replace that result. An
+        # uptime-only run still builds both here. A failed bandwidth pass
+        # rebuilds boards from the uptime fields so those are not dropped.
         bandwidth_pending = bool(bandwidth_data and self.json.get('relays'))
         if uptime_data:
             self._reprocess_uptime_data()
@@ -253,6 +257,20 @@ class Relays:
                         calculate_network_health_metrics(self)
                     except Exception as health_error:
                         print(f"Warning: Network health refresh failed ({health_error})")
+            # avg_aroi_per_as is taken from aroi_operators_count before
+            # validation replaces that count. The pass above runs first so
+            # the boards can read network totals; with no earlier board it
+            # counts every contact group. Exit DNS runs health again after
+            # the boards exist. Otherwise refresh so the published ratio
+            # uses the leaderboard operator count.
+            if (
+                not exit_dns_health_data
+                and self.json.get('aroi_leaderboards')
+            ):
+                try:
+                    calculate_network_health_metrics(self)
+                except Exception as health_error:
+                    print(f"Warning: Network health refresh failed ({health_error})")
 
         if not self._overload_evaluated and self.json.get('relays'):
             try:
@@ -284,6 +302,13 @@ class Relays:
                 calculate_network_health_metrics(self)
             except Exception as e:
                 print(f"Warning: Exit DNS Health processing failed ({e}), continuing without DNS health data")
+                # The bandwidth path left health from before the boards
+                # when this refresh was expected to replace it.
+                if self.json.get('aroi_leaderboards'):
+                    try:
+                        calculate_network_health_metrics(self)
+                    except Exception as health_error:
+                        print(f"Warning: Network health refresh failed ({health_error})")
 
         # Ensure network health metrics are calculated at least once.
         # Normally called after uptime and/or bandwidth processing above,
