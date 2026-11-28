@@ -262,11 +262,9 @@ class Relays:
             # the boards can read network totals; with no earlier board it
             # counts every contact group. Exit DNS runs health again after
             # the boards exist. Otherwise refresh so the published ratio
-            # uses the leaderboard operator count.
-            if (
-                not exit_dns_health_data
-                and self.json.get('aroi_leaderboards')
-            ):
+            # uses the leaderboard operator count. An empty dict is a
+            # finished build: no contact qualified, so the count is zero.
+            if not exit_dns_health_data and 'aroi_leaderboards' in self.json:
                 try:
                     calculate_network_health_metrics(self)
                 except Exception as health_error:
@@ -303,8 +301,9 @@ class Relays:
             except Exception as e:
                 print(f"Warning: Exit DNS Health processing failed ({e}), continuing without DNS health data")
                 # The bandwidth path left health from before the boards
-                # when this refresh was expected to replace it.
-                if self.json.get('aroi_leaderboards'):
+                # when this refresh was expected to replace it. An empty
+                # dict still counts: no qualifying operator means zero.
+                if 'aroi_leaderboards' in self.json:
                     try:
                         calculate_network_health_metrics(self)
                     except Exception as health_error:

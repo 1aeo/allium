@@ -902,16 +902,18 @@ def _ratio_relay(index, contact, country, asn):
     }
 
 
-def _ratio_relay_set(tmp_path, **enrich):
-    """Bandwidth enrichment with one leaderboard operator and two contacts."""
+def _ratio_relay_set(tmp_path, contacts=None, **enrich):
+    """Bandwidth enrichment. Default contacts: one operator and one short contact."""
+    if contacts is None:
+        contacts = (('operator@example.com', 'de', 'AS1'), ('x', 'us', 'AS2'))
     relay_set = Relays(
         output_dir=str(tmp_path),
         onionoo_url='https://onionoo.example.invalid/details',
         relay_data={
             'relays_published': '2026-11-28 00:00:00',
             'relays': [
-                _ratio_relay(1, 'operator@example.com', 'de', 'AS1'),
-                _ratio_relay(2, 'x', 'us', 'AS2'),
+                _ratio_relay(index, contact, country, asn)
+                for index, (contact, country, asn) in enumerate(contacts, start=1)
             ],
         },
         filter_downtime_days=0,
@@ -937,6 +939,33 @@ def test_bandwidth_health_uses_leaderboard_operator_count(tmp_path):
     assert operators == 1
     assert len(relay_set.json['sorted']['contact']) == 2
     assert health['avg_aroi_per_as'] == round(operators / health['unique_as_count'], 1)
+
+
+def test_empty_leaderboards_use_zero_operator_ratio(tmp_path):
+    """No qualifying contact stores {} and the ratio must become zero.
+
+    A truthiness check skips that dict, leaving the contact-group ratio.
+    """
+    relay_set = _ratio_relay_set(
+        tmp_path, contacts=(('x', 'de', 'AS1'), ('ab', 'us', 'AS2')))
+    assert relay_set.json['aroi_leaderboards'] == {}
+    assert len(relay_set.json['sorted']['contact']) == 2
+    assert relay_set.json['network_health']['avg_aroi_per_as'] == 0.0
+
+
+def test_empty_leaderboards_dns_failure_uses_zero_operator_ratio(tmp_path, monkeypatch):
+    """A failed exit-DNS refresh must also accept an empty board dict."""
+    def _boom(self):
+        raise RuntimeError('dns failed')
+
+    monkeypatch.setattr(Relays, '_attach_exit_dns_health_data', _boom)
+    relay_set = _ratio_relay_set(
+        tmp_path,
+        contacts=(('x', 'de', 'AS1'), ('ab', 'us', 'AS2')),
+        exit_dns_health_data={'results': []},
+    )
+    assert relay_set.json['aroi_leaderboards'] == {}
+    assert relay_set.json['network_health']['avg_aroi_per_as'] == 0.0
 
 
 def test_exit_dns_failure_still_uses_leaderboard_operator_count(tmp_path, monkeypatch):
