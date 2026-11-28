@@ -43,6 +43,17 @@ def _escape_truncated(value, max_length):
     return Markup(html.escape(str(value)[:max_length]))
 
 
+def _set_truncated_field(relay, key, max_length):
+    """Store the escaped and length-capped forms templates read for one field."""
+    value = relay.get(key)
+    if value:
+        relay[f"{key}_escaped"] = safe_html_escape(value)
+        relay[f"{key}_truncated"] = _escape_truncated(value, max_length)
+    else:
+        relay[f"{key}_escaped"] = UNKNOWN_ESCAPED
+        relay[f"{key}_truncated"] = UNKNOWN_ESCAPED
+
+
 def escape_relay_fields(relay):
     """
     Apply comprehensive HTML escaping to a single relay dict, in place.
@@ -61,29 +72,9 @@ def escape_relay_fields(relay):
     relay["flags_escaped"] = [safe_html_escape(flag) for flag in flags]
     relay["flags_lower_escaped"] = [safe_html_escape(flag.lower()) for flag in flags]
 
-    nickname = relay.get("nickname")
-    if nickname:
-        relay["nickname_escaped"] = safe_html_escape(nickname)
-        relay["nickname_truncated"] = _escape_truncated(nickname, 14)
-    else:
-        relay["nickname_escaped"] = UNKNOWN_ESCAPED
-        relay["nickname_truncated"] = UNKNOWN_ESCAPED
-
-    platform = relay.get("platform")
-    if platform:
-        relay["platform_escaped"] = safe_html_escape(platform)
-        relay["platform_truncated"] = _escape_truncated(platform, 10)
-    else:
-        relay["platform_escaped"] = UNKNOWN_ESCAPED
-        relay["platform_truncated"] = UNKNOWN_ESCAPED
-
-    as_name = relay.get("as_name")
-    if as_name:
-        relay["as_name_escaped"] = safe_html_escape(as_name)
-        relay["as_name_truncated"] = _escape_truncated(as_name, 20)
-    else:
-        relay["as_name_escaped"] = UNKNOWN_ESCAPED
-        relay["as_name_truncated"] = UNKNOWN_ESCAPED
+    _set_truncated_field(relay, "nickname", 14)
+    _set_truncated_field(relay, "platform", 10)
+    _set_truncated_field(relay, "as_name", 20)
 
     aroi_domain = relay.get("aroi_domain")
     if aroi_domain and aroi_domain != "none":

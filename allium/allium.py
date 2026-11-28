@@ -19,6 +19,7 @@ import urllib.parse
 from lib import optional_deps
 from lib.coordinator import create_relay_set_with_coordinator, relay_count
 from lib.progress_logger import ProgressLogger
+from lib.seo import _browser_normalized_base_url
 from lib.site_generator import generate_site
 
 ABS_PATH = os.path.dirname(os.path.abspath(__file__))
@@ -82,22 +83,6 @@ def _tooling_active():
     monitoring = getattr(sys, "monitoring", None)
     return monitoring is not None and any(
         monitoring.get_tool(tool_id) is not None for tool_id in range(6))
-
-
-def _browser_normalized_base_url(url):
-    """Return url after the normalizations a browser applies to an href.
-
-    WHATWG parsers delete TAB, CR, and LF, and treat backslash as a slash.
-    The result is used only to decide whether a root-relative --base-url is
-    safe. The stored value is not rewritten.
-    """
-    return (
-        url.replace('\t', '')
-        .replace('\r', '')
-        .replace('\n', '')
-        .replace('\\', '/')
-        .strip()
-    )
 
 
 def pressure_refresh_skipped(args, environ=None):

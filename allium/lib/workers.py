@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import random
+import re
 import time
 import urllib.request
 import urllib.error
@@ -21,6 +22,21 @@ from datetime import datetime, timedelta, timezone
 from .error_handlers import handle_file_io_errors, handle_json_errors
 
 logger = logging.getLogger(__name__)
+
+
+def _emit_progress(progress_logger, message, print_fallback=False):
+    """Send a worker progress line to the logger, or print when asked."""
+    if progress_logger:
+        progress_logger(message)
+    elif print_fallback:
+        print(message)
+
+
+# CollecTor server-descriptor directory listing. Compiled once; the fetch
+# parses one listing per run.
+_DESCRIPTOR_LISTING_RE = re.compile(
+    r'href="([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-server-descriptors)"'
+)
 
 
 # ============================================================================
@@ -709,8 +725,7 @@ def _fetch_with_cache_fallback(
     cache_max_age_seconds = cache_max_age_hours * 3600
     
     def log_progress(message):
-        if progress_logger:
-            progress_logger(message)
+        _emit_progress(progress_logger, message)
 
     cache_age = None
     cached_data = None
@@ -1151,10 +1166,7 @@ def fetch_collector_consensus_data(authorities=None, progress_logger=None):
     api_name = "collector_consensus"
     
     def log_progress(message):
-        if progress_logger:
-            progress_logger(message)
-        else:
-            print(message)
+        _emit_progress(progress_logger, message, print_fallback=True)
     
     # Check feature flag
     if not is_consensus_evaluation_enabled():
@@ -1374,7 +1386,6 @@ def fetch_collector_descriptors(progress_logger=None):
         dict with 'family_cert_fingerprints' (list), 'all_seen_fingerprints' (list),
         'fetched_at' (str), or None on failure
     """
-    import re
     from .consensus import is_consensus_evaluation_enabled
     
     api_name = "collector_descriptors"
@@ -1388,10 +1399,7 @@ def fetch_collector_descriptors(progress_logger=None):
     COVERAGE_HOURS = 36
     
     def log_progress(message):
-        if progress_logger:
-            progress_logger(message)
-        else:
-            print(message)
+        _emit_progress(progress_logger, message, print_fallback=True)
     
     # Check feature flag (same as collector_consensus)
     if not is_consensus_evaluation_enabled():
@@ -1437,8 +1445,7 @@ def fetch_collector_descriptors(progress_logger=None):
         )
         html = raw_listing.decode('utf-8', errors='replace')
         
-        pattern = r'href="([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-server-descriptors)"'
-        all_files = sorted(re.findall(pattern, html))
+        all_files = sorted(_DESCRIPTOR_LISTING_RE.findall(html))
         if not all_files:
             log_progress("warning: no server descriptor files found")
             _mark_stale(api_name, "No descriptor files found")
@@ -1833,10 +1840,7 @@ def fetch_consensus_health(progress_logger=None):
     api_name = "consensus_health"
     
     def log_progress(message):
-        if progress_logger:
-            progress_logger(message)
-        else:
-            print(message)
+        _emit_progress(progress_logger, message, print_fallback=True)
     
     # Check feature flag
     if not is_consensus_evaluation_enabled():

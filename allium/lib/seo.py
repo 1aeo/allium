@@ -74,9 +74,9 @@ def _browser_normalized_base_url(url):
     """Return ``url`` after the normalizations a browser applies to an href.
 
     WHATWG parsers delete TAB, CR, and LF, and treat backslash as a slash.
-    This matches the CLI check in ``allium.allium`` and is used only to decide
-    whether a root-relative base is a safe canonical prefix. The stored value
-    is not rewritten.
+    The CLI imports this helper for ``--base-url`` checks. It is used only to
+    decide whether a root-relative base is a safe canonical prefix. The stored
+    value is not rewritten.
     """
     return (
         url.replace("\t", "")

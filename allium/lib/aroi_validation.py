@@ -441,6 +441,56 @@ def _calc_percentage(count: int, total: int) -> float:
     return (count / total * 100) if total > 0 else 0.0
 
 
+# Category name from _categorize_* -> metrics counter. Shared by the
+# no-validation early return and the full validation pass.
+_CATEGORY_COUNT_KEYS = {
+    'validated': 'aroi_validated_count',
+    'unvalidated': 'aroi_unvalidated_count',
+    'no_proof': 'aroi_no_proof_count',
+    'no_domain': 'aroi_no_domain_count',
+    'no_ciissversion': 'aroi_no_ciissversion_count',
+    'no_contact': 'relays_no_contact',
+    'no_aroi_info': 'relays_no_aroi_info',
+    'missing_two_aroi': 'relays_missing_two_aroi',
+    'version_proof_mismatch': 'relays_version_proof_mismatch',
+    'v3_informational': 'relays_v3_informational',
+}
+
+# Insertion order matches the previous explicit assignments.
+_NO_VALIDATION_COUNT_KEYS = (
+    'aroi_unvalidated_count',
+    'aroi_no_proof_count',
+    'aroi_no_domain_count',
+    'aroi_no_ciissversion_count',
+    'relays_no_contact',
+    'relays_no_aroi_info',
+    'relays_missing_two_aroi',
+    'relays_version_proof_mismatch',
+    'relays_v3_informational',
+)
+_VALIDATION_COUNT_KEYS = ('aroi_validated_count',) + _NO_VALIDATION_COUNT_KEYS
+
+
+def _bump_category(metrics, category):
+    """Increment the counter for a relay category, ignoring unknown names."""
+    key = _CATEGORY_COUNT_KEYS.get(category)
+    if key:
+        metrics[key] += 1
+
+
+def _percentage_key(count_key):
+    """``foo_count`` -> ``foo_percentage``; other counters append ``_percentage``."""
+    if count_key.endswith('_count'):
+        return count_key[:-6] + '_percentage'
+    return count_key + '_percentage'
+
+
+def _store_count_percentages(metrics, total, count_keys):
+    """Write one percentage per counter. Order follows ``count_keys``."""
+    for count_key in count_keys:
+        metrics[_percentage_key(count_key)] = _calc_percentage(metrics[count_key], total)
+
+
 # Pre-compiled regexes for AROI-field detection. Module-level so v2- and
 # v3-aware parsers across the codebase share identical semantics.
 _CIISS_VERSION_RE = re.compile(
@@ -1192,52 +1242,14 @@ def calculate_aroi_validation_metrics(
                 # using helper
                 aroi_fields = _check_aroi_fields(contact)
                 has_contact = bool(contact and contact.strip())
-                category = _categorize_by_missing_fields(
-                    aroi_fields, has_contact)
-                if category == 'no_proof':
-                    metrics['aroi_no_proof_count'] += 1
-                elif category == 'no_domain':
-                    metrics['aroi_no_domain_count'] += 1
-                elif category == 'no_ciissversion':
-                    metrics['aroi_no_ciissversion_count'] += 1
-                elif category == 'no_contact':
-                    metrics['relays_no_contact'] += 1
-                elif category == 'no_aroi_info':
-                    metrics['relays_no_aroi_info'] += 1
-                elif category == 'missing_two_aroi':
-                    metrics['relays_missing_two_aroi'] += 1
-                elif category == 'version_proof_mismatch':
-                    metrics['relays_version_proof_mismatch'] += 1
-                elif category == 'v3_informational':
-                    metrics['relays_v3_informational'] += 1
+                _bump_category(metrics, _categorize_by_missing_fields(
+                    aroi_fields, has_contact))
 
-        # Calculate percentages using helper function
-        metrics['aroi_unvalidated_percentage'] = _calc_percentage(
-            metrics['aroi_unvalidated_count'], total_relays)
-        metrics['aroi_no_proof_percentage'] = _calc_percentage(
-            metrics['aroi_no_proof_count'], total_relays)
-        metrics['aroi_no_domain_percentage'] = _calc_percentage(
-            metrics['aroi_no_domain_count'], total_relays)
-        metrics['aroi_no_ciissversion_percentage'] = _calc_percentage(
-            metrics['aroi_no_ciissversion_count'], total_relays)
-        metrics['relays_no_contact_percentage'] = _calc_percentage(
-            metrics['relays_no_contact'], total_relays)
-        metrics['relays_no_aroi_info_percentage'] = _calc_percentage(
-            metrics['relays_no_aroi_info'], total_relays)
-        metrics['relays_missing_two_aroi_percentage'] = _calc_percentage(
-            metrics['relays_missing_two_aroi'], total_relays)
-        # Reviewer-flagged: previously these two newly-added counters
-        # were incremented in the early-return fallback branch but
-        # their *_percentage companions were never computed. Compute
-        # them here alongside the rest so downstream code (templates,
-        # network-health dashboard, prometheus) can rely on the
+        # Percentages for every counter this branch increments, including
+        # version/proof mismatch and v3 informational, so templates,
+        # the network-health dashboard, and prometheus can rely on the
         # _percentage field always being present.
-        metrics['relays_version_proof_mismatch_percentage'] = _calc_percentage(
-            metrics['relays_version_proof_mismatch'], total_relays
-        )
-        metrics['relays_v3_informational_percentage'] = _calc_percentage(
-            metrics['relays_v3_informational'], total_relays
-        )
+        _store_count_percentages(metrics, total_relays, _NO_VALIDATION_COUNT_KEYS)
 
         # Add operator-level metrics even without validation data
         if calculate_operator_metrics:
@@ -1333,26 +1345,7 @@ def calculate_aroi_validation_metrics(
         category = _categorize_relay_by_validation(relay, validation_map)
 
         # Relay-level counting
-        if category == 'validated':
-            metrics['aroi_validated_count'] += 1
-        elif category == 'unvalidated':
-            metrics['aroi_unvalidated_count'] += 1
-        elif category == 'no_proof':
-            metrics['aroi_no_proof_count'] += 1
-        elif category == 'no_domain':
-            metrics['aroi_no_domain_count'] += 1
-        elif category == 'no_ciissversion':
-            metrics['aroi_no_ciissversion_count'] += 1
-        elif category == 'no_contact':
-            metrics['relays_no_contact'] += 1
-        elif category == 'no_aroi_info':
-            metrics['relays_no_aroi_info'] += 1
-        elif category == 'missing_two_aroi':
-            metrics['relays_missing_two_aroi'] += 1
-        elif category == 'version_proof_mismatch':
-            metrics['relays_version_proof_mismatch'] += 1
-        elif category == 'v3_informational':
-            metrics['relays_v3_informational'] += 1
+        _bump_category(metrics, category)
 
         # Operator-level tracking (in same loop for efficiency)
         if calculate_operator_metrics:
@@ -1404,26 +1397,7 @@ def calculate_aroi_validation_metrics(
     # ~10,867 times per build = ~108k redundant _calc_percentage calls).
     # Counts are stable after the loop; no reason to recompute on every
     # iteration. Net: O(N) → O(1) for percentage calculation.
-    metrics['aroi_validated_percentage'] = _calc_percentage(
-        metrics['aroi_validated_count'], total_relays)
-    metrics['aroi_unvalidated_percentage'] = _calc_percentage(
-        metrics['aroi_unvalidated_count'], total_relays)
-    metrics['aroi_no_proof_percentage'] = _calc_percentage(
-        metrics['aroi_no_proof_count'], total_relays)
-    metrics['aroi_no_domain_percentage'] = _calc_percentage(
-        metrics['aroi_no_domain_count'], total_relays)
-    metrics['aroi_no_ciissversion_percentage'] = _calc_percentage(
-        metrics['aroi_no_ciissversion_count'], total_relays)
-    metrics['relays_no_contact_percentage'] = _calc_percentage(
-        metrics['relays_no_contact'], total_relays)
-    metrics['relays_no_aroi_info_percentage'] = _calc_percentage(
-        metrics['relays_no_aroi_info'], total_relays)
-    metrics['relays_missing_two_aroi_percentage'] = _calc_percentage(
-        metrics['relays_missing_two_aroi'], total_relays)
-    metrics['relays_version_proof_mismatch_percentage'] = _calc_percentage(
-        metrics['relays_version_proof_mismatch'], total_relays)
-    metrics['relays_v3_informational_percentage'] = _calc_percentage(
-        metrics['relays_v3_informational'], total_relays)
+    _store_count_percentages(metrics, total_relays, _VALIDATION_COUNT_KEYS)
 
     # Build no_aroi_reasons_top5 from the category counts
     no_aroi_reasons = [

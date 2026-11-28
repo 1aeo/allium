@@ -619,6 +619,63 @@ def _format_outliers_data(operator_reliability):
     return outliers_data
 
 
+def _version_compliance_html(compliant, not_compliant, unknown, total):
+    """Rating line for recommended-version counts. Wording matches the contact page."""
+    if total == 0:
+        return '0 compliant'
+    if compliant == total:
+        return f'<span class="al-rating-great">All</span>, {compliant} (100%) compliant'
+    if compliant > 0 and (compliant / total) > 0.5:
+        css, label = 'al-rating-okay', 'Partial'
+    else:
+        css, label = 'al-rating-poor', 'Poor'
+    result = (
+        f'<span class="{css}">{label}</span>, '
+        f'{compliant} ({round((compliant / total) * 100)}%) compliant'
+    )
+    parts = []
+    if not_compliant > 0:
+        parts.append(f"{not_compliant} ({round((not_compliant / total) * 100)}%) not compliant")
+    if unknown > 0:
+        parts.append(f"{unknown} ({round((unknown / total) * 100)}%) unknown")
+    if parts:
+        result += ', ' + ', '.join(parts)
+    return result
+
+
+def _version_status_html(recommended_count, total, version_status_counts, version_status_tooltips):
+    """Rating line for version-status counts, including the per-status tooltips."""
+    if total == 0:
+        return 'none'
+    if recommended_count == total:
+        tooltip = version_status_tooltips.get('recommended', 'All relays have recommended versions')
+        return (
+            f'<span class="al-rating-great">All</span>, '
+            f'<span title="{tooltip}">{recommended_count} (100%) recommended</span>'
+        )
+    tooltip = version_status_tooltips.get('recommended', 'Recommended versions')
+    if recommended_count > 0 and (recommended_count / total) > 0.5:
+        css, label = 'al-rating-okay', 'Partial'
+    else:
+        css, label = 'al-rating-poor', 'Poor'
+    result = (
+        f'<span class="{css}">{label}</span>, '
+        f'<span title="{tooltip}">{recommended_count} ({round((recommended_count / total) * 100)}%) recommended</span>'
+    )
+    other_parts = []
+    for status, count in version_status_counts.items():
+        if status != 'recommended' and count > 0:
+            status_display = status.replace('_', ' ')
+            status_pct = round((count / total) * 100)
+            status_tooltip = version_status_tooltips.get(status, f'{status_display.capitalize()} versions')
+            other_parts.append(
+                f'<span title="{status_tooltip}">{count} ({status_pct}%) {status_display}</span>'
+            )
+    if other_parts:
+        result += ', ' + ', '.join(other_parts)
+    return result
+
+
 def compute_contact_display_data(i, bandwidth_unit, operator_reliability, v, members, relay_set):
     """
     Compute contact-specific display data for contact pages.
@@ -808,42 +865,8 @@ def compute_contact_display_data(i, bandwidth_unit, operator_reliability, v, mem
     # Add status indicators based on compliance ratio
     total_relays = len(members)
     
-    if total_relays == 0:
-        # Edge case: no relays
-        intelligence_formatted['version_compliance'] = '0 compliant'
-    elif version_compliant == total_relays:
-        # All relays are compliant (recommended_version=True)
-        intelligence_formatted['version_compliance'] = f'<span class="al-rating-great">All</span>, {version_compliant} (100%) compliant'
-    elif version_compliant > 0 and (version_compliant / total_relays) > 0.5:
-        # More than 50% are compliant
-        compliant_pct = round((version_compliant / total_relays) * 100)
-        result = f'<span class="al-rating-okay">Partial</span>, {version_compliant} ({compliant_pct}%) compliant'
-        # Add non-zero counts for not compliant and unknown
-        parts = []
-        if version_not_compliant > 0:
-            not_compliant_pct = round((version_not_compliant / total_relays) * 100)
-            parts.append(f"{version_not_compliant} ({not_compliant_pct}%) not compliant")
-        if version_unknown > 0:
-            unknown_pct = round((version_unknown / total_relays) * 100)
-            parts.append(f"{version_unknown} ({unknown_pct}%) unknown")
-        if parts:
-            result += ', ' + ', '.join(parts)
-        intelligence_formatted['version_compliance'] = result
-    else:
-        # 50% or less are compliant (or no compliant relays)
-        compliant_pct = round((version_compliant / total_relays) * 100) if total_relays > 0 else 0
-        result = f'<span class="al-rating-poor">Poor</span>, {version_compliant} ({compliant_pct}%) compliant'
-        # Add non-zero counts for not compliant and unknown
-        parts = []
-        if version_not_compliant > 0:
-            not_compliant_pct = round((version_not_compliant / total_relays) * 100)
-            parts.append(f"{version_not_compliant} ({not_compliant_pct}%) not compliant")
-        if version_unknown > 0:
-            unknown_pct = round((version_unknown / total_relays) * 100)
-            parts.append(f"{version_unknown} ({unknown_pct}%) unknown")
-        if parts:
-            result += ', ' + ', '.join(parts)
-        intelligence_formatted['version_compliance'] = result
+    intelligence_formatted['version_compliance'] = _version_compliance_html(
+        version_compliant, version_not_compliant, version_unknown, total_relays)
     
     # Format version status display (only show counts > 0) with version tooltips and percentages
     # Add status indicators based on recommended status ratio (similar to version compliance)
@@ -864,50 +887,8 @@ def compute_contact_display_data(i, bandwidth_unit, operator_reliability, v, mem
             else:
                 version_status_tooltips[status] = f"{status_display.capitalize()} versions: (no version data)"
     
-    # Format with status indicator based on recommended percentage
-    if total_relays == 0:
-        # Edge case: no relays
-        intelligence_formatted['version_status'] = 'none'
-    elif recommended_count == total_relays:
-        # All relays have recommended status
-        recommended_tooltip = version_status_tooltips.get('recommended', 'All relays have recommended versions')
-        intelligence_formatted['version_status'] = f'<span class="al-rating-great">All</span>, <span title="{recommended_tooltip}">{recommended_count} (100%) recommended</span>'
-    elif recommended_count > 0 and (recommended_count / total_relays) > 0.5:
-        # More than 50% have recommended status
-        recommended_pct = round((recommended_count / total_relays) * 100)
-        recommended_tooltip = version_status_tooltips.get('recommended', 'Recommended versions')
-        result = f'<span class="al-rating-okay">Partial</span>, <span title="{recommended_tooltip}">{recommended_count} ({recommended_pct}%) recommended</span>'
-        
-        # Add other status counts with tooltips
-        other_parts = []
-        for status, count in version_status_counts.items():
-            if status != 'recommended' and count > 0:
-                status_display = status.replace('_', ' ')  # Convert new_in_series to "new in series"
-                status_pct = round((count / total_relays) * 100)
-                tooltip = version_status_tooltips.get(status, f'{status_display.capitalize()} versions')
-                other_parts.append(f'<span title="{tooltip}">{count} ({status_pct}%) {status_display}</span>')
-        
-        if other_parts:
-            result += ', ' + ', '.join(other_parts)
-        intelligence_formatted['version_status'] = result
-    else:
-        # 50% or less have recommended status (or no recommended relays)
-        recommended_pct = round((recommended_count / total_relays) * 100) if total_relays > 0 else 0
-        recommended_tooltip = version_status_tooltips.get('recommended', 'Recommended versions')
-        result = f'<span class="al-rating-poor">Poor</span>, <span title="{recommended_tooltip}">{recommended_count} ({recommended_pct}%) recommended</span>'
-        
-        # Add other status counts with tooltips
-        other_parts = []
-        for status, count in version_status_counts.items():
-            if status != 'recommended' and count > 0:
-                status_display = status.replace('_', ' ')  # Convert new_in_series to "new in series"
-                status_pct = round((count / total_relays) * 100)
-                tooltip = version_status_tooltips.get(status, f'{status_display.capitalize()} versions')
-                other_parts.append(f'<span title="{tooltip}">{count} ({status_pct}%) {status_display}</span>')
-        
-        if other_parts:
-            result += ', ' + ', '.join(other_parts)
-        intelligence_formatted['version_status'] = result
+    intelligence_formatted['version_status'] = _version_status_html(
+        recommended_count, total_relays, version_status_counts, version_status_tooltips)
     
     intelligence_formatted['version_status_tooltips'] = version_status_tooltips
     # Same ranking the network-health card computed while scanning relays.

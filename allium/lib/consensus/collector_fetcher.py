@@ -329,6 +329,20 @@ MAX_RESPONSE_SIZE = 100 * 1024 * 1024  # 100MB limit
 # Pre-compiled regex patterns for bandwidth file parsing (compiled once, used many times)
 _BW_NODE_ID_PATTERN = re.compile(r'node_id=\$([A-F0-9]+)', re.IGNORECASE)
 _BW_VALUE_PATTERN = re.compile(r'bw=(\d+)')
+# Directory listings and vote filenames. Parsed once per fetch, previously
+# recompiled on every call (and once per filename for the vote fingerprint).
+_VOTE_LISTING_RE = re.compile(
+    r'href="([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-vote-[A-F0-9]+-[^"]+)"',
+    re.IGNORECASE,
+)
+_BW_LISTING_RE = re.compile(
+    r'href="([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-bandwidth-[^"]+)"',
+    re.IGNORECASE,
+)
+_VOTE_FILENAME_FP_RE = re.compile(r'vote-([A-F0-9]+)-', re.IGNORECASE)
+_CONSENSUS_LISTING_RE = re.compile(
+    r'href="([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-consensus)"'
+)
 
 
 class CollectorFetcher:
@@ -496,7 +510,10 @@ class CollectorFetcher:
             fingerprint = stored.strip().upper()
         else:
             fingerprint = fingerprint.strip().upper()
-        vote_count = len(_votes_by_name(relay))
+        # Fold authority names once. The four formatters below all need the
+        # same map; rebuilding it per call walked every vote four extra times.
+        votes = _votes_by_name(relay)
+        vote_count = len(votes)
         
         # Tor consensus requires MAJORITY of authorities
         # Per dir-spec: relay appears in consensus if > half of authorities vote for it
@@ -510,11 +527,12 @@ class CollectorFetcher:
             'total_authorities': authority_count,
             'majority_required': majority_required,
             'authority_votes': self._format_authority_votes(
-                relay, published_ipv6=published_ipv6 or declared_unreachable),
-            'flag_eligibility': self._analyze_flag_eligibility(relay),
-            'bandwidth': self._format_bandwidth(relay),
+                relay, published_ipv6=published_ipv6 or declared_unreachable, votes=votes),
+            'flag_eligibility': self._analyze_flag_eligibility(relay, votes),
+            'bandwidth': self._format_bandwidth(relay, votes),
             'reachability': self._format_reachability(
-                relay, published_ipv6=published_ipv6, declared_unreachable=declared_unreachable),
+                relay, published_ipv6=published_ipv6, declared_unreachable=declared_unreachable,
+                votes=votes),
         }
     
     def _fetch_url(self, url: str) -> str:
@@ -567,8 +585,7 @@ class CollectorFetcher:
             html = self._fetch_url(f"{COLLECTOR_BASE}{VOTES_PATH}")
             # Parse HTML listing for vote file links
             # Files match pattern: YYYY-MM-DD-HH-MM-SS-vote-FINGERPRINT-...
-            pattern = r'href="([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-vote-[A-F0-9]+-[^"]+)"'
-            matches = re.findall(pattern, html, re.IGNORECASE)
+            matches = _VOTE_LISTING_RE.findall(html)
             return matches
         except Exception as e:
             logger.error(f"Failed to fetch vote listing: {e}")
@@ -579,8 +596,7 @@ class CollectorFetcher:
         try:
             html = self._fetch_url(f"{COLLECTOR_BASE}{BANDWIDTH_PATH}")
             # Parse HTML listing for bandwidth file links
-            pattern = r'href="([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-bandwidth-[^"]+)"'
-            matches = re.findall(pattern, html, re.IGNORECASE)
+            matches = _BW_LISTING_RE.findall(html)
             return matches
         except Exception as e:
             logger.error(f"Failed to fetch bandwidth listing: {e}")
@@ -601,7 +617,7 @@ class CollectorFetcher:
         for filename in vote_files:
             # Extract authority fingerprint from filename
             # Format: YYYY-MM-DD-HH-MM-SS-vote-FINGERPRINT-...
-            match = re.search(r'vote-([A-F0-9]+)-', filename, re.IGNORECASE)
+            match = _VOTE_FILENAME_FP_RE.search(filename)
             if match:
                 auth_fp = match.group(1).upper()
                 if auth_fp not in by_authority or filename > by_authority[auth_fp]:
@@ -1075,10 +1091,7 @@ class CollectorFetcher:
         try:
             # Get listing of consensus files
             html = self._fetch_url(f"{COLLECTOR_BASE}/recent/relay-descriptors/consensuses/")
-            consensus_pattern = re.compile(
-                r'href="([0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-consensus)"'
-            )
-            matches = consensus_pattern.findall(html)
+            matches = _CONSENSUS_LISTING_RE.findall(html)
             if not matches:
                 logger.warning("No consensus files found on CollecTor")
                 return None, None
@@ -1176,13 +1189,13 @@ class CollectorFetcher:
             self._authority_thresholds(auth_name).get('ignoring-advertised-bws') == 1,
             unpublished=unpublished)
 
-    def _format_authority_votes(self, relay: dict, published_ipv6: bool = False) -> List[dict]:
+    def _format_authority_votes(self, relay: dict, published_ipv6: bool = False, votes=None) -> List[dict]:
         """
         Format per-authority vote information for display.
         Only includes voting authorities (9) - excludes non-voting authorities like Serge.
         """
         authority_votes = []
-        relay_votes = _votes_by_name(relay)
+        relay_votes = _votes_by_name(relay) if votes is None else votes
         # An 'a' line proves the relay published an IPv6 ORPort even when Onionoo
         # has not been passed in. Omitting the line is a failed test only then.
         relay_has_ipv6 = published_ipv6 or any(
@@ -1242,7 +1255,7 @@ class CollectorFetcher:
         """Days, hours, or seconds. A miss does not round up onto ``threshold``."""
         return format_known_duration(seconds, threshold=threshold)
     
-    def _analyze_flag_eligibility(self, relay: dict) -> dict:
+    def _analyze_flag_eligibility(self, relay: dict, votes=None) -> dict:
         """
         Analyze flag eligibility across all authorities.
         
@@ -1269,7 +1282,8 @@ class CollectorFetcher:
         }
         
         thresholds_by_auth = self.flag_thresholds if isinstance(self.flag_thresholds, dict) else {}
-        votes = _votes_by_name(relay)
+        if votes is None:
+            votes = _votes_by_name(relay)
         for auth_name in thresholds_by_auth:
             thresholds = self._authority_thresholds(auth_name)
             vote_info = votes.get(_authority_key(auth_name)) or {}
@@ -1426,7 +1440,7 @@ class CollectorFetcher:
         
         return eligibility
     
-    def _format_bandwidth(self, relay: dict) -> dict:
+    def _format_bandwidth(self, relay: dict, votes=None) -> dict:
         """
         Consensus weight and bandwidth-authority measurements for one relay, in bytes/second.
 
@@ -1439,7 +1453,8 @@ class CollectorFetcher:
         - bw_auth_total: Total number of BW authorities (denominator)
         - measurement_count: Number of Measured= values in the votes
         """
-        votes = _votes_by_name(relay)
+        if votes is None:
+            votes = _votes_by_name(relay)
 
         def _kb(value):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -1480,7 +1495,7 @@ class CollectorFetcher:
         }
     
     def _format_reachability(self, relay: dict, published_ipv6: bool = False,
-                             declared_unreachable: bool = False) -> dict:
+                             declared_unreachable: bool = False, votes=None) -> dict:
         """
         Reachability across voting authorities.
 
@@ -1500,7 +1515,8 @@ class CollectorFetcher:
         - not_tested: an IPv6 ORPort was published and no vote contains a test
         - none: the relay has no IPv6 ORPort
         """
-        votes = _votes_by_name(relay)
+        if votes is None:
+            votes = _votes_by_name(relay)
         
         ipv4_reachable = []
         ipv6_reachable = []

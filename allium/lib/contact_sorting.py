@@ -120,19 +120,24 @@ def best_total_data_bytes(relay):
     return 0
 
 
-def extract_ipv4_numeric(relay):
-    """Extract first IPv4 address as packed bytes for numeric sort ordering.
-
-    Uses safe_parse_ip_address ip_version return for robust detection.
-    """
+def _extract_ip_packed(relay, version):
+    """First OR address of ``version`` (4 or 6) as packed bytes, or None."""
     for addr in relay.get('or_addresses') or []:
         parsed_ip, ip_version = _safe_parse_ip_address(addr)
-        if parsed_ip and ip_version == 4:
+        if parsed_ip and ip_version == version:
             try:
                 return _ipaddress.ip_address(parsed_ip).packed
             except (ValueError, TypeError):
                 pass
     return None
+
+
+def extract_ipv4_numeric(relay):
+    """Extract first IPv4 address as packed bytes for numeric sort ordering.
+
+    Uses safe_parse_ip_address ip_version return for robust detection.
+    """
+    return _extract_ip_packed(relay, 4)
 
 
 def extract_ipv6_numeric(relay):
@@ -140,14 +145,7 @@ def extract_ipv6_numeric(relay):
 
     Uses safe_parse_ip_address ip_version return for robust detection.
     """
-    for addr in relay.get('or_addresses') or []:
-        parsed_ip, ip_version = _safe_parse_ip_address(addr)
-        if parsed_ip and ip_version == 6:
-            try:
-                return _ipaddress.ip_address(parsed_ip).packed
-            except (ValueError, TypeError):
-                pass
-    return None
+    return _extract_ip_packed(relay, 6)
 
 
 def _select_prioritized_flag(relay):

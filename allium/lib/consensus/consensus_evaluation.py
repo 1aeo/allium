@@ -345,7 +345,19 @@ def _sort_flags(flags: list) -> list:
     return sorted(flags, key=lambda f: FLAG_ORDER_MAP.get(f, max_order + ord(f[0].lower()) if f else 999))
 
 
-def format_relay_consensus_evaluation(evaluation: dict, flag_thresholds: dict = None, current_flags: list = None, observed_bandwidth: int = 0, use_bits: bool = False, relay_uptime: float = None, version: str = None, recommended_version: bool = None, exit_policy_summary: dict = None, dir_address: str = None) -> dict:
+def format_relay_consensus_evaluation(
+    evaluation: dict,
+    flag_thresholds: dict = None,
+    current_flags: list = None,
+    observed_bandwidth: int = 0,
+    use_bits: bool = False,
+    relay_uptime: float = None,
+    version: str = None,
+    recommended_version: bool = None,
+    exit_policy_summary: dict = None,
+    dir_address: str = None,
+    include_issues: bool = True,
+) -> dict:
     """
     Format relay consensus evaluation for template display.
     
@@ -367,6 +379,10 @@ def format_relay_consensus_evaluation(evaluation: dict, flag_thresholds: dict = 
                             Format: {'accept': ['80', '443']} or {'reject': ['25', '119']}.
         dir_address: Relay's directory address from Onionoo (for V2Dir flag analysis).
                     Format: "IP:Port" string or None.
+        include_issues: When False, leave ``issues`` empty so the caller can
+            run generate_issues_from_consensus once and share that list.
+            The relay page does this: diagnostics and this dict show the
+            same issues, and the second copy was a full extra pass per relay.
         
     Returns:
         dict: Formatted evaluation ready for template rendering
@@ -416,8 +432,12 @@ def format_relay_consensus_evaluation(evaluation: dict, flag_thresholds: dict = 
         # Bandwidth summary - pass use_bits
         'bandwidth_summary': _format_bandwidth_summary(evaluation, use_bits),
         
-        # Issues (advice removed - was computed but never consumed by templates)
-        'issues': _identify_issues(evaluation, current_flags, observed_bandwidth, version, recommended_version),
+        # Issues (advice removed - was computed but never consumed by templates).
+        # The relay-page path passes include_issues=False and fills this from
+        # the single diagnostics pass.
+        'issues': _identify_issues(
+            evaluation, current_flags, observed_bandwidth, version, recommended_version
+        ) if include_issues else [],
     }
     
     # Add pre-computed flag requirements table (Phase 4 optimization)

@@ -106,7 +106,9 @@ PLATFORM_SPELLINGS = {
 class Relays:
     """Relay class consisting of processing routines and onionoo data"""
 
-    def __init__(self, output_dir, onionoo_url, relay_data, use_bits=False, progress=False, filter_downtime_days=7, base_url='', progress_logger=None, mp_workers=4):
+    def __init__(self, output_dir, onionoo_url, relay_data, use_bits=False, progress=False,
+                 filter_downtime_days=7, base_url='', progress_logger=None, mp_workers=4,
+                 defer_leaderboards=False):
         self.output_dir = output_dir
         self.onionoo_url = onionoo_url
         self.use_bits = use_bits
@@ -138,7 +140,11 @@ class Relays:
         self._preprocess_template_data()  # Pre-compute template optimization data
         self._categorize()  # Then build categories with processed relay objects
         self._propagate_as_rarity()  # Copy AS rarity scores to each relay for templates
-        self._generate_aroi_leaderboards()  # Generate AROI operator leaderboards
+        # Uptime/bandwidth enrichment rebuilds the leaderboards from the
+        # fields it attaches. Skip the placeholder pass when the caller
+        # already has that data (coordinator sets defer_leaderboards).
+        if not defer_leaderboards:
+            self._generate_aroi_leaderboards()
         self._generate_smart_context()  # Generate intelligence analysis (needed for CW/BW ratios)
         # NOTE: _calculate_network_health_metrics() is NOT called here because uptime/bandwidth
         # data hasn't been fetched yet (it arrives via enrich_with_api_data). Calling it here
@@ -159,18 +165,19 @@ class Relays:
         __init__:                             enrich_with_api_data:
           1. filter_and_fix_relays              7. Attach raw API data
           2. sort_by_observed_bandwidth         8. Uptime processing
-          3. trim_platform                      9. Re-generate leaderboards (uses uptime)
-          4. add_hashed_contact                10. Re-calculate health metrics (uses uptime)
-          5. preprocess_template_data          11. Bandwidth processing
-          6. categorize                        12. Re-generate leaderboards (uses total_data)
-             propagate_as_rarity               13. Re-calculate health metrics (uses bandwidth)
-             generate_aroi_leaderboards        14. Collector consensus evaluation
-             generate_smart_context          14.5. Set family support types + cache descriptor sets
-             calculate_network_health_metrics  15. Pre-compute contact page data
-             calculate_network_health_metrics  16. Pre-compute family page data
+          3. trim_platform                      9. Bandwidth processing
+          4. add_hashed_contact                10. Overload evaluation
+          5. preprocess_template_data          11. Health metrics (uptime + bandwidth)
+          6. categorize                        12. Leaderboards (reads health totals)
+             propagate_as_rarity               13. Collector consensus evaluation
+             generate_aroi_leaderboards        14. Family support types + descriptor sets
+               (skipped when enrichment        15. Exit DNS, then health again
+                will rebuild them)             16. Pre-compute contact page data
+             generate_smart_context            17. Pre-compute family page data
 
         Processing order matters:
-        - Uptime BEFORE leaderboards (leaderboards reuse per-relay uptime_percentages)
+        - Uptime and bandwidth BEFORE leaderboards (they reuse per-relay fields)
+        - Health BEFORE leaderboards (leaderboards read network_total_data_by_period)
         - Overload evaluation BEFORE the health pass that publishes overload counts
         - ALL data processing BEFORE precompute (contact/family pages depend on everything)
         """
@@ -208,16 +215,23 @@ class Relays:
         self.overload_evaluated_at = time.time()
         self._overload_evaluated = False
 
-        # Steps 8-10: Uptime processing → regenerate leaderboards + health
+        # Steps 8-14: Attach uptime and bandwidth, then build leaderboards and
+        # health once from the finished fields. Health replaces any earlier
+        # result, and the leaderboards read network_health totals, so the
+        # bandwidth path does both after bandwidth is attached. An uptime-only
+        # run still builds them here. A failed bandwidth pass rebuilds from
+        # the uptime fields so those are not dropped.
+        bandwidth_pending = bool(bandwidth_data and self.json.get('relays'))
         if uptime_data:
             self._reprocess_uptime_data()
-            self._generate_aroi_leaderboards()
-            calculate_network_health_metrics(self)
+            if not bandwidth_pending:
+                self._generate_aroi_leaderboards()
+                calculate_network_health_metrics(self)
 
-        # Steps 11-14: Bandwidth history, then overload evaluation, then health.
         # Overload evaluation also runs when bandwidth history fails or /bandwidth
         # was not loaded, so a /details general-overload timestamp is not dropped.
-        if bandwidth_data and self.json.get('relays'):
+        if bandwidth_pending:
+            leaderboards_before = getattr(self, 'leaderboards_version', 0)
             try:
                 self._reprocess_bandwidth_data()
                 self._evaluate_overload()
@@ -226,6 +240,19 @@ class Relays:
                 self._generate_aroi_leaderboards()
             except Exception as e:
                 print(f"Warning: Bandwidth processing failed ({e}), continuing without bandwidth metrics")
+                # The success path builds leaderboards after bandwidth. A failure
+                # before that assignment still needs a board, from whatever
+                # uptime fields were attached.
+                if getattr(self, 'leaderboards_version', 0) == leaderboards_before:
+                    try:
+                        self._generate_aroi_leaderboards()
+                    except Exception as leaderboard_error:
+                        print(f"Warning: AROI leaderboards failed ({leaderboard_error})")
+                if 'network_health' not in self.json:
+                    try:
+                        calculate_network_health_metrics(self)
+                    except Exception as health_error:
+                        print(f"Warning: Network health refresh failed ({health_error})")
 
         if not self._overload_evaluated and self.json.get('relays'):
             try:
@@ -278,6 +305,9 @@ class Relays:
         
         Also preserve the original platform information as platform_raw for display
         """
+        # One spelling per platform name: gotor reports Go's lowercase name ("linux").
+        # Count the trimmed spelling in the same pass that trims it.
+        spellings = {}
         for relay in self.json["relays"]:
             if relay.get("platform"):
                 # Store the original platform information
@@ -296,11 +326,6 @@ class Relays:
                 except (IndexError, AttributeError):
                     # Fallback: use the original platform string
                     relay["platform"] = relay["platform_raw"]
-
-        # One spelling per platform name: gotor reports Go's lowercase name ("linux")
-        spellings = {}
-        for relay in self.json["relays"]:
-            if relay.get("platform"):
                 counts = spellings.setdefault(relay["platform"].lower(), {})
                 counts[relay["platform"]] = counts.get(relay["platform"], 0) + 1
         canonical = {}
@@ -974,8 +999,10 @@ class Relays:
             # real omission into "not tested".
             fetcher.ipv6_testing_authorities = ipv6_testers_from_collector(collector_data)
             
-            # Process consensus evaluation for each relay
+            # Process consensus evaluation for each relay.
+            # One clock for every relay's self-reported uptime in this pass.
             evaluation_count = 0
+            evaluated_at = datetime.now(timezone.utc)
             
             for relay in self.json["relays"]:
                 if not isinstance(relay, dict):
@@ -1010,7 +1037,7 @@ class Relays:
                         else:
                             # Assume UTC if no timezone
                             restart_time = datetime.fromisoformat(last_restarted).replace(tzinfo=timezone.utc)
-                        relay_uptime = (datetime.now(timezone.utc) - restart_time).total_seconds()
+                        relay_uptime = (evaluated_at - restart_time).total_seconds()
                     except (ValueError, TypeError):
                         pass
                 
@@ -1030,7 +1057,17 @@ class Relays:
                     recommended_version=recommended_version,  # Pass recommended status
                     exit_policy_summary=exit_policy_summary,  # Pass exit policy for Exit flag analysis
                     dir_address=dir_address,  # Pass dir address for V2Dir flag analysis
+                    include_issues=False,  # filled from the diagnostics pass below
                 )
+                consensus_issues = generate_issues_from_consensus(
+                    raw_consensus_evaluation,
+                    current_flags=current_flags,
+                    observed_bandwidth=observed_bandwidth,
+                    version=version,
+                    recommended_version=recommended_version,
+                    use_bits=self.use_bits,
+                )
+                formatted_consensus_evaluation['issues'] = consensus_issues
                 
                 # Attach to relay
                 relay['consensus_evaluation'] = formatted_consensus_evaluation
@@ -1058,14 +1095,7 @@ class Relays:
                 # Store consensus first, then put the overload issues back with
                 # the same helper a later evaluation uses, so the two passes
                 # cannot each append a copy.
-                relay['diagnostics'] = {'issues': generate_issues_from_consensus(
-                    raw_consensus_evaluation,
-                    current_flags=current_flags,
-                    observed_bandwidth=observed_bandwidth,
-                    version=version,
-                    recommended_version=recommended_version,
-                    use_bits=self.use_bits,
-                )}
+                relay['diagnostics'] = {'issues': consensus_issues}
                 _store_overload_diagnostics(relay, overload_issues)
                 
                 if formatted_consensus_evaluation.get('available'):
@@ -1292,6 +1322,28 @@ class Relays:
             for key, value in precomputed.items():
                 contact_data[key] = value
     
+    def _stream_precompute(self, group_name, worker_fn, worker_args, progress_every, noun):
+        """Apply fork_map results onto one sorted group as they arrive.
+
+        Shared by contact and family precomputation. A worker that dies raises
+        BrokenProcessPool, so the caller falls back to sequential.
+        """
+        total = len(worker_args)
+        chunk_size = max(50, total // (self.mp_workers * 4))
+        group = self.json["sorted"][group_name]
+        relays = self.json["relays"]
+        processed = 0
+        for key, precomputed_data in fork_map(
+            self.mp_workers, worker_fn, worker_args, chunk_size, _init_precompute_worker, (self,)
+        ):
+            if precomputed_data and key in group:
+                target = group[key]
+                for field, value in _load_precomputed(precomputed_data, relays).items():
+                    target[field] = value
+            processed += 1
+            if processed % progress_every == 0:
+                self.progress_logger.log_without_increment(f"Pre-computed {processed}/{total} {noun}...")
+
     def _precompute_contacts_parallel(self, contact_hashes, aroi_validation_timestamp, validated_aroi_domains):
         """Parallel precomputation using fork() with streaming results for better memory and progress.
 
@@ -1300,30 +1352,9 @@ class Relays:
         - Enable granular progress reporting during precomputation
         A worker that dies raises BrokenProcessPool, so the caller falls back to sequential.
         """
-        # Prepare arguments for worker function
-        worker_args = [(contact_hash, aroi_validation_timestamp, validated_aroi_domains) 
+        worker_args = [(contact_hash, aroi_validation_timestamp, validated_aroi_domains)
                        for contact_hash in contact_hashes]
-        
-        total_contacts = len(contact_hashes)
-        processed = 0
-        chunk_size = max(50, total_contacts // (self.mp_workers * 4))  # Balance granularity vs overhead
-        
-        # Initialize workers with self reference (fork shares memory)
-        # Stream results chunk by chunk (lower peak memory)
-        for contact_hash, precomputed_data in fork_map(
-            self.mp_workers, _precompute_contact_worker, worker_args, chunk_size, _init_precompute_worker, (self,)
-        ):
-            # Apply result directly to contact data (flat storage pattern)
-            if precomputed_data and contact_hash in self.json["sorted"]["contact"]:
-                contact_data = self.json["sorted"]["contact"][contact_hash]
-                # Store each field directly on contact_data (Sonnet-style simple access)
-                for key, value in _load_precomputed(precomputed_data, self.json["relays"]).items():
-                    contact_data[key] = value
-
-            # Progress reporting
-            processed += 1
-            if processed % 500 == 0:
-                self.progress_logger.log_without_increment(f"Pre-computed {processed}/{total_contacts} contacts...")
+        self._stream_precompute("contact", _precompute_contact_worker, worker_args, 500, "contacts")
 
     def _precompute_all_family_page_data(self):
         """
@@ -1376,28 +1407,8 @@ class Relays:
 
         Mirrors _precompute_contacts_parallel for consistency.
         """
-        # Prepare arguments for worker function (single-element tuple)
         worker_args = [(family_hash,) for family_hash in family_hashes]
-        
-        total_families = len(family_hashes)
-        processed = 0
-        chunk_size = max(50, total_families // (self.mp_workers * 4))
-        
-        # Initialize workers with self reference (fork shares memory)
-        # Stream results chunk by chunk
-        for family_hash, precomputed_data in fork_map(
-            self.mp_workers, _precompute_family_worker, worker_args, chunk_size, _init_precompute_worker, (self,)
-        ):
-            # Apply result directly to family data
-            if precomputed_data and family_hash in self.json["sorted"]["family"]:
-                family_data = self.json["sorted"]["family"][family_hash]
-                for key, value in _load_precomputed(precomputed_data, self.json["relays"]).items():
-                    family_data[key] = value
-
-            # Progress reporting
-            processed += 1
-            if processed % 1000 == 0:
-                self.progress_logger.log_without_increment(f"Pre-computed {processed}/{total_families} families...")
+        self._stream_precompute("family", _precompute_family_worker, worker_args, 1000, "families")
 
     def _generate_aroi_leaderboards(self):
         """

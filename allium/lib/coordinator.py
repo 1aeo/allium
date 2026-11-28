@@ -268,6 +268,10 @@ class Coordinator:
             progress_logger=self.progress_logger if self.progress else None,
         )
 
+        # Uptime or bandwidth enrichment rebuilds the leaderboards. Skip the
+        # placeholder pass inside Relays.__init__ when either document is here.
+        defer_leaderboards = bool(
+            self.get_uptime_data() or self.worker_data.get('onionoo_bandwidth'))
         relay_set = Relays(
             output_dir=self.output_dir,
             onionoo_url=self.onionoo_details_url,
@@ -278,6 +282,7 @@ class Coordinator:
             base_url=self.base_url,
             progress_logger=self.progress_logger,
             mp_workers=self.mp_workers,
+            defer_leaderboards=defer_leaderboards,
         )
         
         if relay_set.json is None:
