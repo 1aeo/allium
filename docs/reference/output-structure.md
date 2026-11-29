@@ -9,7 +9,7 @@
 www/
 ├── index.html                      # AROI leaderboards (main landing page)
 ├── top500.html                     # Top 500 relays by consensus weight
-├── network-health.html             # Network health dashboard (12 cards + network history)
+├── network-health.html             # Network health dashboard (vote agreement + 12 cards + history)
 ├── network-pressure.html           # Daily network pressure series and charts
 ├── search-index.json               # Search data (compact schema v1.7)
 ├── metrics                         # Prometheus v2 exposition metrics
@@ -109,7 +109,7 @@ Main landing page showing AROI leaderboards with 21 categories of authenticated 
 Top 500 relays sorted by consensus weight fraction. Quick overview of the most influential relays.
 
 ### `network-health.html`
-12-card dashboard plus Network History charts covering relay counts, bandwidth capacity availability, relay uptime, operator participation, geographic participation, provider participation, bandwidth utilization, version compliance, unique operating systems, Happy Families key migration, exit policies, and exit DNS health.
+Vote-agreement cards (`Flag agreement`, `Bandwidth measurements`, when CollecTor data is present) and 12-card dashboard plus Network History charts covering relay counts, bandwidth capacity availability, relay uptime, operator participation, geographic participation, provider participation, bandwidth utilization, version compliance, unique operating systems, Happy Families key migration, exit policies, and exit DNS health.
 
 ### `network-pressure.html`
 Daily network-pressure charts (`Relays Reporting Overload`, `Relays with Guard Flag`, `Relays with HSDir Flag`, and `Directory Bytes Served`) across 1M, 6M, 1Y, and 5Y windows against frozen baseline ranges.
@@ -127,7 +127,7 @@ Minified JSON search index (schema v1.7) for the Cloudflare Pages serverless fun
 Both `robots.txt` and `sitemap.xml` are generated **only** when `--base-url` is an absolute `https://` URL. Otherwise `allium/lib/search_discovery.py` skips them and removes any stale `robots.txt`, `sitemap.xml`, or `sitemap-*.xml` files from the output directory. When generated, `sitemap.xml` includes only indexable canonical URLs (omitting `noindex` pages and collapsing duplicate sort/vanity routes), automatically sharding into `sitemap-N.xml` when exceeding protocol limits.
 
 ### `misc/authorities.html`
-Directory authority monitoring page with uptime statistics, Z-score analysis, latency probes, and consensus participation metrics.
+Directory authority monitoring page with uptime statistics, Z-score analysis, latency probes, consensus participation metrics, and latest vote agreement.
 
 ## URL Patterns
 

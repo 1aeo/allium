@@ -45,7 +45,7 @@ tests/
 │   ├── templates/              # Template rendering, escaping, search index tests
 │   ├── uptime/                 # Uptime utilities and percentile tests
 │   ├── workers/                # API workers, timeouts, retries, caching tests
-│   └── test_*.py               # Cross-cutting unit tests (SEO, metrics, etc.)
+│   └── test_*.py               # Cross-cutting unit tests (SEO, metrics, docs contract, etc.)
 ├── integration/                # Multi-component integration tests
 ├── regression/                 # Bug-fix regression tests
 ├── system/                     # System/E2E tests (may require real network)
@@ -130,7 +130,7 @@ For changes that affect generated HTML, charts, or archive parsing, use `compare
 
 ## CI Integration
 
-Tests run automatically on PR via GitHub Actions (`.github/workflows/ci.yml`), executing `python -m pytest tests/ -v --cov=. --cov-report=xml -m "not slow"` alongside `flake8` and template checks.
+Tests run automatically on PR via GitHub Actions (`.github/workflows/ci.yml`), executing `python -m pytest tests/ -v --cov=. --cov-report=xml -m "not slow"` alongside `flake8`, template checks, and the `docs-contract` job (`tests/unit/test_docs_contract.py`, `tests/unit/test_optional_deps.py`, `tests/unit/test_prometheus_schema_contract.py`).
 
 ## How to Verify
 

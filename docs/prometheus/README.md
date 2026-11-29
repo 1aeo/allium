@@ -77,7 +77,7 @@ Install `recording_rules.yml` alongside `alerts_aroi.yml`: the `AroiV3SuccessRat
 | `aeo1_exit_dns_consecutive_failures` | `fingerprint`, `familyid` | Consecutive failure streak |
 | `aeo1_exit_relay_info` | `fingerprint`, `familyid`, `nick`, `verifiedaroi` | Relay metadata (always 1, non-ABI) |
 
-`status` values: `success`, `dns_fail`, `timeout`, `relay_unreachable`, `untested` (`untested` emits `aeo1_exit_dns_failed ... 0`).
+`status` values: `success`, `dns_fail`, `timeout`, `relay_unreachable`, `untested` (`untested` emits `aeo1_exit_dns_failed ... 0`; `hard_timeout` and `ttl_expired` map to `timeout`).
 
 ### Exit DNS Health: Upstream Resolvers
 

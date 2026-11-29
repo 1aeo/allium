@@ -112,11 +112,11 @@ Authenticated Relay Operator Identification system ranking verified operators:
 <details>
 <summary><strong>Network Health, Pressure, Diagnostics & Metrics</strong></summary>
 
-- **Network Health (`network-health.html`)**: 12 metric cards (Relay Counts, Bandwidth Capacity Availability, Relay Uptime, Operator Participation, Geographic Participation, Provider Participation, Bandwidth Utilization, Version Compliance, Unique Operating Systems, Happy Families Key Migration, Exit Policies, Exit DNS Health) plus Network History charts
+- **Network Health (`network-health.html`)**: Vote-agreement and bandwidth-measurement cards plus 12 metric cards (Relay Counts, Bandwidth Capacity Availability, Relay Uptime, Operator Participation, Geographic Participation, Provider Participation, Bandwidth Utilization, Version Compliance, Unique Operating Systems, Happy Families Key Migration, Exit Policies, Exit DNS Health) and Network History charts
 - **Network Pressure (`network-pressure.html`)**: Daily series for overload share, Guard/HSDir counts, and directory bytes served against frozen baseline ranges
 - **API Diagnostics (`misc/diagnostics.html`)**: Cache age, freshness status, AROI diagnostics, and site-section dependency matrix
 - **Prometheus Metrics (`metrics`)**: Prometheus text exposition v2 for exit DNS health, upstream resolvers, AROI states, and source health
-- **Directory Authorities (`misc/authorities.html`)**: Authority uptime, Z-score outliers, latency probes, and consensus participation
+- **Directory Authorities (`misc/authorities.html`)**: Authority uptime, Z-score outliers, latency probes, consensus participation, and latest vote agreement
 
 </details>
 
@@ -153,7 +153,7 @@ Allium fetches data in parallel threads (`allium/lib/workers.py`), caches respon
 - **Onionoo Details, Uptime & Bandwidth** (`onionoo.torproject.org`) — core relay state, multi-period uptime, and read/write bandwidth histories
 - **AROI Validator** (`aroivalidator.1aeo.com/latest.json`) — CIISS v2 + v3 operator cryptographic proofs
 - **Exit DNS Health** (`exitdnshealth.1aeo.com/latest.json`) — exit DNS resolution tests and upstream resolver shares
-- **CollecTor Consensus & Server Descriptors** (`collector.torproject.org`) — authority votes, flag thresholds, and Happy Families `family-cert` Ed25519 keys
+- **CollecTor Consensus & Server Descriptors** (`collector.torproject.org`) — authority votes, bandwidth files, flag thresholds, and Happy Families `family-cert` Ed25519 keys
 - **CollecTor Pressure History & Tor Metrics** (`allium/lib/pressure_history.py`) — post-coordinator daily backfill of overload descriptors, `relayflags.csv`, and `dirbytes.csv`
 
 **`first_seen` correction**: To work around an upstream Onionoo `/details` reset bug, `allium/lib/first_seen_correction.py` cross-checks each relay's `first_seen` against earlier non-null `/uptime` observations before building the relay set. See **[API Integration](docs/reference/api-integration.md)** for full details, cache lifetimes, and failure handling.

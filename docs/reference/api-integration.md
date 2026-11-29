@@ -51,7 +51,7 @@
 ### 6. CollecTor Consensus (`collector_consensus`)
 
 - **Gate**: Skipped with `--no-consensus-evaluation` or `--apis details`
-- **Purpose**: Fetches directory authority votes and consensus parameters for per-relay consensus evaluation, flag threshold tracking, and Happy Families consensus-method readiness
+- **Purpose**: Fetches directory authority votes, `bandwidth-file-digest`-matched CollecTor bandwidth files, and consensus parameters for per-relay consensus evaluation, bandwidth-file diagnostics, current-hour vote agreement, flag threshold tracking, and Happy Families consensus-method readiness
 
 ### 7. CollecTor Server Descriptors (`collector_descriptors`)
 

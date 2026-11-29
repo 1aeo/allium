@@ -16,7 +16,7 @@ Under `--apis all`, 7 enabled coordinator workers fetch data in parallel threads
 | Onionoo Bandwidth API | Historical bandwidth & overload evaluation | ~500MB |
 | AROI Validator API | Authenticated operators (CIISS v2 + v3 dual-spec) | Minimal |
 | Exit DNS Health API | Exit relay DNS resolution & upstream resolvers | Minimal |
-| CollecTor Consensus | Authority votes, flag thresholds & consensus evaluation | Minimal |
+| CollecTor Consensus | Authority votes, bandwidth files, flag thresholds & consensus evaluation | Minimal |
 | CollecTor Server Descriptors | Happy Families `family-cert` Ed25519 keys | Minimal |
 | CollecTor Pressure History | Daily overload, Guard, HSDir & directory bytes series | Minimal |
 
@@ -91,7 +91,7 @@ Each diversity dimension has two co-equal boards — Volume (relay count on the 
 
 ## Network Health Dashboard
 
-12 metric cards plus Network History charts at `network-health.html`:
+2 vote-agreement cards (`Flag agreement` and `Bandwidth measurements`, when CollecTor votes are available) and 12 metric cards plus Network History charts at `network-health.html`:
 
 1. **Relay Counts** - Total, Exit, Guard, Middle, Exit+Guard, Fast, Stable, Measured, Offline, Authorities, V2Dir, HSDir, IPv4/IPv6 dual-stack vs IPv4-only, BadExit, StaleDesc, Sybil, Overloaded, new relay windows, and mean/median age
 2. **Bandwidth Capacity Availability** - Total capacity, 5yr total data transferred, role breakdowns, mean/median by role/flag, IPv4/IPv6 capacity, observed vs advertised diff
@@ -128,7 +128,7 @@ Each diversity dimension has two co-equal boards — Volume (relay count on the 
 - Authority uptime statistics and latency probes
 - Z-score outlier detection
 - Version compliance tracking
-- Consensus participation monitoring
+- Consensus participation monitoring and latest vote agreement summary
 
 ## Reliability System
 
