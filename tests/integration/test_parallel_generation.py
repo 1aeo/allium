@@ -3,13 +3,23 @@
 import filecmp
 import os
 import time
+from datetime import datetime
 
 import pytest
 
-from allium.lib import page_writer
+from allium.lib import page_writer, time_utils
 from allium.lib.relays import Relays
 
 RELAY_COUNT = 150  # above the 100-item thresholds for parallel precompute/rendering
+BUILD_EPOCH = 1_700_000_000
+
+
+class _BuildDatetime(datetime):
+    """One wall clock for both builds, including formatting inside forked workers."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.fromtimestamp(BUILD_EPOCH, tz)
 
 
 def _onionoo_details():
@@ -59,13 +69,17 @@ def _build(output_dir, mp_workers):
 
 @pytest.fixture(autouse=True)
 def _one_overload_clock(monkeypatch):
-    """Two generations compared as one run share the overload clock.
+    """Two generations compared as one run share overload and formatting clocks.
 
     enrich_with_api_data stores time.time() on every relay, and contact
     precompute keeps those relay dicts. A moving clock makes the comparison
     unequal and the assertion diff times out.
+
+    Contact and family templates also format relative times with datetime.now().
+    Freeze it too so crossing a minute boundary cannot change their HTML.
     """
-    monkeypatch.setattr(time, "time", lambda: 1_700_000_000)
+    monkeypatch.setattr(time, "time", lambda: BUILD_EPOCH)
+    monkeypatch.setattr(time_utils, "datetime", _BuildDatetime)
 
 
 def _first_difference(left, right, path=""):

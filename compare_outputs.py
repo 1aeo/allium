@@ -26,6 +26,7 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 
 
@@ -140,14 +141,15 @@ def classify_file(args):
     after_lines = after_text.splitlines(keepends=True)
 
     if len(baseline_lines) != len(after_lines):
-        # Line count changed — fall back to full normalization
-        if VOLATILE_RE.sub('', baseline_text) == VOLATILE_RE.sub('', after_text):
-            return ('timestamp_only', rel_path)
         return ('content_diff', rel_path)
 
     # Same line count (verified above): only normalize the lines that differ
     for b_line, a_line in zip(baseline_lines, after_lines):
         if b_line != a_line:
+            # A volatile pattern may consume CR or an entire line, so check
+            # separators before normalization can hide their byte differences.
+            if _line_ending(b_line) != _line_ending(a_line):
+                return ('content_diff', rel_path)
             if VOLATILE_RE.sub('', b_line) != VOLATILE_RE.sub('', a_line):
                 return ('content_diff', rel_path)
 
@@ -174,14 +176,27 @@ def get_files(directory):
 # ---------------------------------------------------------------------------
 
 def _read_text(path):
-    """Read a file as text, replacing encoding errors. Returns list of lines."""
-    with open(path, 'r', errors='replace') as f:
-        return f.readlines()
+    """Read UTF-8 lines without discarding their original newline separators."""
+    with open(path, 'r', encoding='utf-8', newline='') as f:
+        return f.read().splitlines(keepends=True)
 
 
 def _normalize_lines(lines):
     """Replace volatile content with [VOLATILE] placeholder in each line."""
     return [VOLATILE_RE.sub('[VOLATILE]', line) for line in lines]
+
+
+def _line_ending(line):
+    """Return the separator retained by splitlines, or the missing final newline."""
+    if line.endswith('\r\n'):
+        return 'CRLF'
+    if line.endswith('\n'):
+        return 'LF'
+    if line.endswith('\r'):
+        return 'CR'
+    if line and line[-1] in '\v\f\x1c\x1d\x1e\x85\u2028\u2029':
+        return repr(line[-1])
+    return 'no final newline'
 
 
 # ---------------------------------------------------------------------------
@@ -200,13 +215,36 @@ def show_diffs(diff_files, baseline_files, after_files, max_lines):
         if not bp or not ap:
             continue
 
-        try:
-            bl_norm = _normalize_lines(_read_text(bp))
-            al_norm = _normalize_lines(_read_text(ap))
-        except Exception as e:
-            print(f"\n--- {fp} --- ERROR: {e}")
+        print(f"\n--- {fp} ---")
+        ext = os.path.splitext(fp)[1].lower()
+        if ext in BINARY_EXTENSIONS:
+            print("Binary content differs; no text diff displayed.")
             continue
 
+        try:
+            baseline_lines = _read_text(bp)
+            after_lines = _read_text(ap)
+        except UnicodeDecodeError:
+            print("Non-UTF-8 content differs; no text diff displayed.")
+            continue
+        except OSError as e:
+            print(f"ERROR: {e}")
+            continue
+
+        if any(re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]', line)
+               for lines in (baseline_lines, after_lines) for line in lines):
+            print("Binary control characters in content; no text diff displayed.")
+            continue
+
+        before_endings = [_line_ending(line) for line in baseline_lines]
+        after_endings = [_line_ending(line) for line in after_lines]
+        if before_endings != after_endings:
+            print(f"Line endings differ: baseline {dict(Counter(before_endings))}; "
+                  f"after {dict(Counter(after_endings))}")
+
+        bl_norm, al_norm = baseline_lines, after_lines
+        if ext not in DIRECT_COMPARE_EXTENSIONS:
+            bl_norm, al_norm = _normalize_lines(baseline_lines), _normalize_lines(after_lines)
         diff = list(difflib.unified_diff(
             bl_norm, al_norm,
             fromfile=f'baseline/{fp}',
@@ -215,11 +253,14 @@ def show_diffs(diff_files, baseline_files, after_files, max_lines):
         ))
 
         if diff:
-            print(f"\n--- {fp} ---")
             for line in diff[:max_lines]:
-                print(line)
+                # A minified JSON/HTML line can be megabytes long even with --diff-lines 1.
+                line = line.rstrip('\r\n')
+                print(line[:1000] + (' ... [line truncated]' if len(line) > 1000 else ''))
             if len(diff) > max_lines:
                 print(f"  ... ({len(diff) - max_lines} more diff lines)")
+        else:
+            print("No normalized text diff remains; file bytes differed during classification.")
 
 
 # ---------------------------------------------------------------------------
@@ -273,10 +314,14 @@ def print_report(args, results, only_baseline, only_after, common,
             print(f"  {cat}: {len(files)}")
         print()
 
-    # Files only in one directory
-    for label, files in [('BASELINE', only_baseline), ('AFTER', only_after)]:
+    # Added, removed, and unreadable paths all need an actionable filename.
+    for label, files in [
+        ('FILES ONLY IN BASELINE', only_baseline),
+        ('FILES ONLY IN AFTER', only_after),
+        ('UNREADABLE FILES', results['error']),
+    ]:
         if files:
-            print(f"FILES ONLY IN {label} ({len(files)}):")
+            print(f"{label} ({len(files)}):")
             for path in files[:20]:
                 print(f"  - {path}")
             if len(files) > 20:
