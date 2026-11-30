@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from statistics import median
 
 from ..pressure_history import (
-    HIGH_SHARE, guard_below_since, hsdir_noise, series_latest, series_window,
+    HIGH_SHARE, _dated_rows, guard_below_since, hsdir_noise, series_latest, series_window,
 )
 from .render import CREDIT, LEFT, PLOT_WIDTH, WIDTH, _header
 from .series import PERIOD_SPAN
@@ -121,14 +121,9 @@ def _status_since_counts(document, p90, census, partial):
         return None, None
     partial = partial or set()
     points = []
-    for key in sorted(day_key for day_key in (document.get("days") or {}) if isinstance(day_key, str)):
-        try:
-            day = datetime.strptime(key, "%Y-%m-%d").date()
-        except ValueError:
-            continue
+    for day, row in _dated_rows(document):
         if day in partial:
             continue
-        row = document["days"][key] or {}
         share = row.get("overload_share")
         if not isinstance(share, (int, float)):
             continue
@@ -138,6 +133,8 @@ def _status_since_counts(document, p90, census, partial):
         points.append((day, count))
     if not points:
         return None, None
+    # Day keys sort as text, so an unpadded day such as 2026-11-9 follows 2026-11-10.
+    points.sort()
     current = _count_status(points[-1][1], p90, census)
     began, previous = points[-1][0], points[-1][0]
     for day, count in reversed(points):

@@ -85,6 +85,18 @@ def test_overload_subtitle_follows_the_count_band():
     assert "216 relays (1.8%)" in text
 
 
+def test_overload_status_orders_an_unpadded_day_by_date():
+    """``2026-11-9`` sorts after ``2026-11-10`` as text. The subtitle follows the calendar."""
+    document = _document()
+    document["days"].pop("2026-11-09")
+    document["days"]["2026-11-9"] = _overload_row(15.3)
+    document["days"]["2026-11-10"].update(
+        overload_publishers=12000, overload_overloaded=216, overload_share=1.8)
+    text = _drawn(overload_chart(document, "1m"))
+    assert "Elevated since Nov 10" in text
+    assert "High since" not in text
+
+
 def test_overload_marker_follows_the_count_band_when_the_day_differs():
     """216 of 12,000 is 1.8% (inside p90) but above the 190-relay usual range, so the dot is orange."""
     document = _document()
