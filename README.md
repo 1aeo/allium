@@ -113,7 +113,7 @@ Authenticated Relay Operator Identification system ranking verified operators:
 <summary><strong>Network Health, Pressure, Diagnostics & Metrics</strong></summary>
 
 - **Network Health (`network-health.html`)**: Vote-agreement and bandwidth-measurement cards plus 12 metric cards (Relay Counts, Bandwidth Capacity Availability, Relay Uptime, Operator Participation, Geographic Participation, Provider Participation, Bandwidth Utilization, Version Compliance, Unique Operating Systems, Happy Families Key Migration, Exit Policies, Exit DNS Health) and Network History charts
-- **Network Pressure (`network-pressure.html`)**: Daily series for overload share, Guard/HSDir counts, and directory bytes served against frozen baseline ranges
+- **Network Pressure (`network-pressure.html`)**: Daily series for overload relay counts (each tick also shows the percent of that period's median publisher count), Guard/HSDir counts, and directory bytes served against frozen baseline ranges
 - **API Diagnostics (`misc/diagnostics.html`)**: Cache age, freshness status, AROI diagnostics, and site-section dependency matrix
 - **Prometheus Metrics (`metrics`)**: Prometheus text exposition v2 for exit DNS health, upstream resolvers, AROI states, and source health
 - **Directory Authorities (`misc/authorities.html`)**: Authority uptime, Z-score outliers, latency probes, consensus participation, and latest vote agreement

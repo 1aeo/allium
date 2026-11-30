@@ -110,7 +110,7 @@ Each diversity dimension has two co-equal boards — Volume (relay count on the 
 ## Network Pressure
 
 `network-pressure.html` tracks four daily time series across 1M, 6M, 1Y, and 5Y windows against frozen May 2025–May 2026 p10–p90 usual ranges:
-- Relays Reporting Overload (`overload-general` share from CollecTor server descriptors)
+- Relays Reporting Overload (relay count from CollecTor `overload-general` descriptors; each tick also shows the percent of the chart's median publisher count)
 - Relays with Guard Flag (Tor Metrics `relayflags.csv`)
 - Relays with HSDir Flag (Tor Metrics `relayflags.csv`)
 - Directory Bytes Served (`dirwrite` from Tor Metrics `dirbytes.csv`)

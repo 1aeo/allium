@@ -1,26 +1,29 @@
 """Network pressure charts for the 1M, 6M, 1Y, and 5Y switcher.
 
 The usual range is the frozen May 2025–May 2026 p10–p90 on every period.
+The overload chart draws that range as a relay count. Each tick is that count
+and the same count as a percent of the median publisher count in the period.
 """
 
 from datetime import datetime, timedelta, timezone
+from statistics import median
 
 from ..pressure_history import (
     HIGH_SHARE, guard_below_since, hsdir_noise, series_latest, series_window, status_since,
 )
 from .render import CREDIT, LEFT, PLOT_WIDTH, WIDTH, _header
 from .series import PERIOD_SPAN
-from .svg import GREEN, MUTED, ORANGE, RED, Panel, Svg, legend, nice_ticks, text_width
+from .svg import GREEN, GRID, MUTED, ORANGE, RED, Panel, Svg, legend, nice_ticks, text_width
 
 _FOOT = "Usual range is the May 2025–May 2026 p10–p90, frozen."
 _COUNT_TICKS = [0, 1500, 3000, 4500, 6000, 7500]
 
 
-def _finish(svg, panel):
-    foot = panel.top + panel.height + 42
-    svg.text(12, foot, _FOOT, 11, MUTED)
-    svg.text(WIDTH - 12, foot, CREDIT, 11, MUTED, "end")
-    return svg.finish(foot + 14)
+def _finish(svg, panel, foot=None):
+    y = panel.top + panel.height + 42
+    svg.text(12, y, _FOOT if foot is None else foot, 11, MUTED)
+    svg.text(WIDTH - 12, y, CREDIT, 11, MUTED, "end")
+    return svg.finish(y + 14)
 
 
 def _axis_end(stamps):
@@ -121,44 +124,165 @@ def _scale(values, floor, stay_under, headroom, floor_ticks):
     return yhi, (floor_ticks if yhi <= floor else nice_ticks(yhi))
 
 
+def _stored_count(row, share):
+    """Relays that reported overload, or the share times that day's publishers."""
+    count = row.get("overload_overloaded")
+    if isinstance(count, (int, float)):
+        return count
+    publishers = row.get("overload_publishers")
+    if isinstance(publishers, (int, float)) and publishers > 0 and isinstance(share, (int, float)):
+        return publishers * share / 100.0
+    return None
+
+
+def _publisher_count(row):
+    publishers = row.get("overload_publishers")
+    return publishers if isinstance(publishers, int) and publishers > 0 else None
+
+
+def _overload_series(document, stamps, shares):
+    """Count and publisher census aligned with the share series. A share gap stays a gap."""
+    counts, publishers = [], []
+    for stamp, share in zip(stamps, shares):
+        if share is None:
+            counts.append(None)
+            publishers.append(None)
+            continue
+        row = document["days"].get(stamp.date().isoformat()) or {}
+        counts.append(_stored_count(row, share))
+        publishers.append(_publisher_count(row))
+    return counts, publishers
+
+
+def _census(publishers, counts):
+    """Median publishers on the days this chart actually draws, rounded to a relay."""
+    present = [pubs for pubs, count in zip(publishers, counts) if pubs and count is not None]
+    if not present:
+        return None
+    census = int(round(median(present)))
+    return census if census > 0 else None
+
+
+def _percent_ticks(yhi, census):
+    """``(count, percent)`` every 5% of ``census`` that still fits on the axis."""
+    ticks, percent = [], 0
+    while percent <= 100:
+        count = census * percent / 100.0
+        if count > yhi + 1e-6:
+            break
+        ticks.append((count, percent))
+        percent += 5
+    return ticks
+
+
+def _count_percent_axis(panel, ticks):
+    """Tick labels lead with the relay count and follow with its percent of the census."""
+    labels = ["{:,.0f} · {:.0f}%".format(count, percent) for count, percent in ticks]
+    size = 11 if labels and max(text_width(label, 13) for label in labels) > 108 else 13
+    for (count, _percent), label in zip(ticks, labels):
+        panel.hline(count, GRID, 1)
+        panel.svg.text(panel.left - 8, panel.y(count) + size * 0.35, label, size, MUTED, "end")
+    widest = max((text_width(label, size) for label in labels), default=0)
+    # Same inset as Panel.yaxis(close=True): the rotated name sits just left of the numbers.
+    x = panel.left - 8 - widest - 12
+    panel.svg.text(x, panel.top + panel.height / 2, "Relays", size, MUTED, "middle", rotate=True)
+
+
+def _overload_subtitle(status, began, day, count, share):
+    if status and began and day is not None and count is not None and share is not None:
+        return "%s since %s %d · %s relays (%.1f%%) on %s %d" % (
+            status.capitalize(), began.strftime("%b"), began.day, "{:,}".format(int(round(count))),
+            share, day.strftime("%b"), day.day)
+    return "Relays that published a descriptor with an overload-general line"
+
+
+def _reading(count, share):
+    return "{:,} · {:.1f}%".format(int(round(count)), share)
+
+
+def _count_latest(svg, panel, values, text, color):
+    """Newest point. The count-and-percent label is wider than a percent, so it sits above the line."""
+    indexes = [index for index, value in enumerate(values) if value is not None]
+    if not indexes:
+        return
+    index = indexes[-1]
+    x, y = panel.xs[index], panel.y(values[index])
+    svg.dot(x, y, 4, color)
+    width = text_width(text, 13, bold=True)
+    if panel.left + panel.width - x < width + 16:
+        label_x = max(panel.left + 4, x - 14 - width)
+    else:
+        label_x = x + 10
+    peak = None
+    for point, value in enumerate(values):
+        if value is None:
+            continue
+        px = panel.xs[point]
+        if label_x - 6 <= px <= label_x + width + 8:
+            py = panel.y(value)
+            peak = py if peak is None else min(peak, py)
+    baseline = (y - 12) if label_x < x else (y + 4)
+    if peak is not None and label_x < x:
+        baseline = min(baseline, peak - 18)
+    svg.text(label_x, max(panel.top + 16, baseline), text, 13, color, bold=True)
+
+
+def _count_legend(p10, p90, census):
+    """Usual range and the 10% line, in relays, using one census. Returns ``(entries, lo, hi, red_lo)``."""
+    lo, hi = p10 / 100.0 * census, p90 / 100.0 * census
+    red_at = HIGH_SHARE / 100.0 * census
+    entries = [("line", GREEN, None, "Inside usual range (p10–p90)  {:,.0f}–{:,.0f}".format(lo, hi))]
+    # Orange is the gap between the usual range and 10%. It is not drawn when p90 is already past 10%.
+    if p90 < HIGH_SHARE:
+        entries.append(("line", ORANGE, None, "Up to {:.0f}%  ·  {:,.0f} relays".format(HIGH_SHARE, red_at)))
+        red_lo = red_at
+    else:
+        red_lo = hi
+    entries.append(("line", RED, None, "More than {:.0f}%  ·  {:,.0f}".format(HIGH_SHARE, red_at)))
+    return entries, lo, hi, red_lo
+
+
 def overload_chart(document, period):
     end, latest_points, partial = _shared_end(document)
     opened = _open(document, "overload_share", period, end=end, partial=partial)
     if not opened:
         return None
-    stamps, values = opened
+    stamps, shares = opened
+    counts, publishers = _overload_series(document, stamps, shares)
+    if not _enough(counts):
+        return None
+    census = _census(publishers, counts)
+    if census is None:
+        return None
     p10, p90 = _band(document, "overload")
-    status, began, _share = status_since(
-        document, p90 if p90 is not None else HIGH_SHARE, partial)
+    status, began, _share = status_since(document, p90 if p90 is not None else HIGH_SHARE, partial)
     latest_day, latest = latest_points["overload_share"]
-    subtitle = "Share of relays publishing a descriptor that day"
-    if status and began and latest_day is not None:
-        subtitle = "%s since %s %d · %.1f%% on %s %d" % (
-            status.capitalize(), began.strftime("%b"), began.day, latest, latest_day.strftime("%b"), latest_day.day)
+    latest_count = _stored_count(document["days"].get(latest_day.isoformat()) or {}, latest) if latest_day else None
     svg = Svg(WIDTH)
-    y = _header(svg, "", "Relays Reporting Overload · " + PERIOD_SPAN[period], subtitle)
+    y = _header(svg, "", "Relays Reporting Overload · " + PERIOD_SPAN[period],
+                _overload_subtitle(status, began, latest_day, latest_count, latest))
+    lo = hi = red_lo = None
     if p10 is not None and p90 is not None:
-        band = "Inside usual range (p10–p90)  %.1f%%–%.1f%%" % (p10, p90)
-        entries = [("line", GREEN, None, band)]
-        # Orange is the gap between the usual range and 10%. It is not drawn when p90 is already past 10%.
-        if p90 < HIGH_SHARE:
-            entries.append(("line", ORANGE, None, "Up to %.0f%% outside usual range" % HIGH_SHARE))
-        entries.append(("line", RED, None, "More than %.0f%% outside usual range" % HIGH_SHARE))
+        entries, lo, hi, red_lo = _count_legend(p10, p90, census)
         y += legend(svg, LEFT, y, [entries], min_width=PLOT_WIDTH)
-    yhi, ticks = _scale(values, 30, 24, 1.15, [0, 6, 12, 18, 24])
-    panel = _panel(svg, "o" + period, y + 6, stamps, yhi, ticks, "Share (%)", "{:.0f}", period)
-    panel.series(values, GREEN, 2.2)
-    if p10 is not None and p90 is not None:
-        panel.hband(p10, p90, GREEN, 0.18)
-        red_lo = HIGH_SHARE if p90 < HIGH_SHARE else p90
+    # Quiet periods stay on a 0–2,000 scale, the same headroom idea as the old 0–30 share scale.
+    yhi, _ticks = _scale(counts, 2000, 1800, 1.15, [0, 500, 1000, 1500, 2000])
+    panel = Panel(svg, "o" + period, LEFT, y + 6, PLOT_WIDTH, 200, stamps, 0, yhi, _axis_end(stamps), 86400)
+    _count_percent_axis(panel, _percent_ticks(yhi, census))
+    panel.xaxis(period, labels=True)
+    panel.series(counts, GREEN, 2.2)
+    if lo is not None:
+        panel.hband(lo, hi, GREEN, 0.18)
         if p90 < HIGH_SHARE:
-            panel.hband(p90, HIGH_SHARE, ORANGE, 0.08)
-            _clip_band(svg, panel, values, p90, HIGH_SHARE, ORANGE, "oe" + period)
+            panel.hband(hi, red_lo, ORANGE, 0.08)
+            _clip_band(svg, panel, counts, hi, red_lo, ORANGE, "oe" + period)
         panel.hband(red_lo, yhi, RED, 0.07)
-        _clip_band(svg, panel, values, red_lo, yhi, RED, "oh" + period)
-    if latest is not None:
-        _latest(svg, panel, values, "%.1f%%" % latest, _overload_color(latest, p90))
-    return _finish(svg, panel)
+        _clip_band(svg, panel, counts, red_lo, yhi, RED, "oh" + period)
+    if latest is not None and latest_count is not None:
+        _count_latest(svg, panel, counts, _reading(latest_count, latest), _overload_color(latest, p90))
+    foot = ("Tick percents use {:,} publishing relays, the median day in this chart. "
+            "Usual range is the May 2025–May 2026 p10–p90, frozen.").format(census)
+    return _finish(svg, panel, foot)
 
 
 def _count_chart(document, period, field, title, subtitle, color, outside, width, opacity, height=200):
