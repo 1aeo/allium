@@ -74,6 +74,22 @@ def test_overload_dot_uses_that_days_count_when_the_census_differs():
     assert "2,000 · 20%" in text
 
 
+def test_overload_marker_follows_the_count_band_when_the_day_differs():
+    """216 of 12,000 is 1.8% (inside p90) but above the 190-relay usual range, so the dot is orange."""
+    document = _document()
+    document["days"]["2026-11-10"].update(
+        overload_publishers=12000, overload_overloaded=216, overload_share=1.8)
+    svg = overload_chart(document, "1m")
+    assert _dot_color(svg) == ORANGE
+    assert "216 · 1.8%" in _drawn(svg)
+
+    under = _flat("overload_share", 5)
+    under["days"]["2026-11-10"].update(_overload_row(10.625, 8000))
+    drawn = overload_chart(under, "1m")
+    assert _dot_color(drawn) == ORANGE and RED not in _series_colors(drawn)
+    assert "850 · 10.6%" in _drawn(drawn)
+
+
 def test_guard_chart_marks_both_sides_of_the_usual_range():
     text = guard_chart(_document(), "1m").document()
     assert "Relays with Guard Flag" in text
@@ -175,7 +191,7 @@ def test_a_usual_range_past_10_percent_stays_green_inside_it():
     assert RED not in _series_colors(svg) and ORANGE not in _series_colors(svg)
     assert "Inside usual range (p10–p90)" in text and "800–1,200" in text
     assert "Up to 10%" not in text
-    assert "More than 10%" in text
+    assert "More than 12.0%" in text and "1,200" in text
 
 
 def test_directory_without_a_band_does_not_invent_an_outside_color():

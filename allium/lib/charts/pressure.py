@@ -94,14 +94,19 @@ def _open(document, field, period, flags=False, end=None, partial=None):
     return (stamps, values) if _enough(values) else None
 
 
-def _overload_color(value, p90):
-    """Marker color for one overload share: green inside p90, orange through 10%, then red.
+def _count_marker_color(count, p90, census):
+    """Marker color from the same count boundaries as the stroke.
 
-    p90 at or above 10% has no orange band. A share inside that usual range stays green.
+    The usual range and the 10% line are shares of the chart's median publishers, drawn as
+    relay counts. A day whose own publisher count differs from that median keeps its share
+    in the label, and the dot follows the count band it sits in.
     """
-    if p90 is None or value <= p90:
+    if count is None or p90 is None or not census:
         return GREEN
-    if value <= HIGH_SHARE:
+    usual = p90 / 100.0 * census
+    if count <= usual:
+        return GREEN
+    if p90 < HIGH_SHARE and count <= HIGH_SHARE / 100.0 * census:
         return ORANGE
     return RED
 
@@ -232,13 +237,15 @@ def _count_legend(p10, p90, census):
     lo, hi = p10 / 100.0 * census, p90 / 100.0 * census
     red_at = HIGH_SHARE / 100.0 * census
     entries = [("line", GREEN, None, "Inside usual range (p10–p90)  {:,.0f}–{:,.0f}".format(lo, hi))]
-    # Orange is the gap between the usual range and 10%. It is not drawn when p90 is already past 10%.
+    # Orange is the gap between the usual range and 10%. It is not drawn when p90 is already past 10%,
+    # and the red label then names that higher edge so its count is not inside the green band.
     if p90 < HIGH_SHARE:
         entries.append(("line", ORANGE, None, "Up to {:.0f}%  ·  {:,.0f} relays".format(HIGH_SHARE, red_at)))
+        entries.append(("line", RED, None, "More than {:.0f}%  ·  {:,.0f}".format(HIGH_SHARE, red_at)))
         red_lo = red_at
     else:
+        entries.append(("line", RED, None, "More than {:.1f}%  ·  {:,.0f}".format(p90, hi)))
         red_lo = hi
-    entries.append(("line", RED, None, "More than {:.0f}%  ·  {:,.0f}".format(HIGH_SHARE, red_at)))
     return entries, lo, hi, red_lo
 
 
@@ -279,7 +286,8 @@ def overload_chart(document, period):
         panel.hband(red_lo, yhi, RED, 0.07)
         _clip_band(svg, panel, counts, red_lo, yhi, RED, "oh" + period)
     if latest is not None and latest_count is not None:
-        _count_latest(svg, panel, counts, _reading(latest_count, latest), _overload_color(latest, p90))
+        _count_latest(svg, panel, counts, _reading(latest_count, latest),
+                      _count_marker_color(latest_count, p90, census))
     foot = ("Tick percents use {:,} publishing relays, the median day in this chart. "
             "Usual range is the May 2025–May 2026 p10–p90, frozen.").format(census)
     return _finish(svg, panel, foot)
