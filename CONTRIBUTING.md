@@ -141,7 +141,7 @@ census has more relays, and an identical diff can hide a parsing change.
 
 The comparison tool classifies every file as:
 - **Identical** — no change at all
-- **Timestamp only** — only volatile data changed (timestamps, uptimes, time-ago strings)
+- **Timestamp only** — only timestamps or elapsed-time strings ending in `ago` changed
 - **Content diff** — real structural/content change that needs review
 
 Files flagged as "content diff" are shown with normalized unified diffs
@@ -151,6 +151,12 @@ confirm they match your intended code change.
 Options: `--quiet` for summary only, `--max-diffs N` to limit output,
 `--diff-lines N` to control diff length per file. Exit code 0 means clean,
 1 means review needed.
+
+The gate rejects empty output trees, unreadable directories, and nested directory
+symlinks with exit code 2 rather than treating an incomplete inventory as a pass.
+Uptime percentages, chart-period filenames and fragments, and generated-by links
+are content changes; they are not discarded as timestamps. For strict regression
+checks, generate both versions from the same captured inputs and clock.
 
 The `allium/www_baseline/` and `allium/www_after/` directories are gitignored.
 

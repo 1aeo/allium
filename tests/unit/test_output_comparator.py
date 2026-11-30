@@ -1,10 +1,143 @@
 """The output gate must detect changed bytes and fail closed on read errors."""
 
+import os
+import subprocess
+import sys
 from unittest.mock import patch
 
 import pytest
 
 import compare_outputs as comparator
+
+
+@pytest.mark.parametrize('populated', [None, 'before', 'after'])
+def test_empty_output_cannot_pass(tmp_path, monkeypatch, capsys, populated):
+    before, after = tmp_path / 'before', tmp_path / 'after'
+    before.mkdir()
+    after.mkdir()
+    if populated:
+        (tmp_path / populated / 'index.html').write_text('generated', encoding='utf-8')
+    monkeypatch.setattr('sys.argv', ['compare_outputs.py', '--baseline', str(before), '--after', str(after)])
+    with pytest.raises(SystemExit) as exited:
+        comparator.main()
+    assert exited.value.code == 2
+    report = capsys.readouterr().out
+    assert 'contains no files' in report
+    assert 'PASS' not in report
+
+
+def test_unreadable_subdirectory_cannot_be_silently_omitted(tmp_path, monkeypatch, capsys):
+    (tmp_path / 'index.html').write_text('generated', encoding='utf-8')
+
+    def walk(path, **kwargs):
+        yield str(path), ['relay'], ['index.html']
+        error = PermissionError(13, 'Permission denied', str(tmp_path / 'relay'))
+        if kwargs.get('onerror'):
+            kwargs['onerror'](error)
+
+    monkeypatch.setattr(comparator.os, 'walk', walk)
+    monkeypatch.setattr('sys.argv', ['compare_outputs.py', '--baseline', str(tmp_path), '--after', str(tmp_path)])
+    with pytest.raises(SystemExit) as exited:
+        comparator.main()
+    assert exited.value.code == 2
+    report = capsys.readouterr().out
+    assert 'could not inventory' in report
+    assert 'relay' in report
+    assert 'PASS' not in report
+
+
+def test_nested_directory_links_cannot_hide_changed_content(tmp_path, monkeypatch, capsys):
+    before, after = tmp_path / 'before', tmp_path / 'after'
+    for root, body in ((before, 'old'), (after, 'new')):
+        root.mkdir()
+        (root / 'index.html').write_text('same', encoding='utf-8')
+        target = tmp_path / (root.name + '-assets')
+        target.mkdir()
+        (target / 'style.css').write_text(body, encoding='utf-8')
+        (root / 'assets').symlink_to(target, target_is_directory=True)
+    monkeypatch.setattr('sys.argv', ['compare_outputs.py', '--baseline', str(before), '--after', str(after)])
+    with pytest.raises(SystemExit) as exited:
+        comparator.main()
+    assert exited.value.code == 2
+    assert 'directory symlink' in capsys.readouterr().out
+
+
+def test_explicit_symlinked_root_can_be_inventoried(tmp_path):
+    target = tmp_path / 'target'
+    target.mkdir()
+    (target / 'index.html').write_text('same', encoding='utf-8')
+    link = tmp_path / 'site'
+    link.symlink_to(target, target_is_directory=True)
+    assert set(comparator.get_files(link)) == {'index.html'}
+
+
+def test_regular_file_symlink_is_rejected_during_inventory(tmp_path):
+    target = tmp_path / 'outside.html'
+    target.write_text('outside content', encoding='utf-8')
+    output = tmp_path / 'output'
+    output.mkdir()
+    (output / 'index.html').symlink_to(target)
+    with pytest.raises(OSError, match='non-regular'):
+        comparator.get_files(output)
+
+
+def test_file_swapped_for_symlink_after_inventory_is_not_read(tmp_path):
+    output = tmp_path / 'output'
+    output.mkdir()
+    path = output / 'index.html'
+    path.write_text('generated', encoding='utf-8')
+    inventory = comparator.get_files(output)
+    target = tmp_path / 'outside.html'
+    target.write_text('outside content', encoding='utf-8')
+    path.unlink()
+    path.symlink_to(target)
+    assert comparator.classify_file(('index.html', inventory['index.html'], target))[0] == 'error'
+
+
+def test_symlink_swap_is_rejected_without_o_nofollow(tmp_path, monkeypatch):
+    path = tmp_path / 'index.html'
+    path.write_text('generated', encoding='utf-8')
+    target = tmp_path / 'outside.html'
+    target.write_text('outside content', encoding='utf-8')
+    original_open = os.open
+
+    def swap_before_open(name, flags, *args, **kwargs):
+        path.unlink()
+        path.symlink_to(target)
+        return original_open(name, flags, *args, **kwargs)
+
+    monkeypatch.delattr(comparator.os, 'O_NOFOLLOW', raising=False)
+    monkeypatch.setattr(comparator.os, 'open', swap_before_open)
+    assert comparator.classify_file(('index.html', path, target))[0] == 'error'
+
+
+def test_regular_hard_links_remain_comparable(tmp_path):
+    target = tmp_path / 'chart.png'
+    target.write_bytes(b'chart bytes')
+    linked = tmp_path / 'linked.png'
+    os.link(target, linked)
+    assert set(comparator.get_files(tmp_path)) == {'chart.png', 'linked.png'}
+    assert comparator.classify_file(('chart.png', target, linked))[0] == 'identical'
+
+
+@pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='requires named pipes')
+def test_fifo_is_rejected_during_inventory(tmp_path):
+    os.mkfifo(tmp_path / 'blocked')
+    with pytest.raises(OSError, match='non-regular'):
+        comparator.get_files(tmp_path)
+
+
+@pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='requires named pipes')
+def test_worker_cannot_block_on_a_fifo(tmp_path):
+    fifo = tmp_path / 'blocked'
+    os.mkfifo(fifo)
+    result = subprocess.run([
+        sys.executable, '-c',
+        'import sys; import compare_outputs as c; print(c.classify_file(("asset", sys.argv[1], sys.argv[1]))[0])',
+        str(fifo),
+    ], cwd=os.path.dirname(comparator.__file__), capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == 'error'
 
 
 @pytest.mark.parametrize('suffix', ['.png', '.svg', '.woff', '.json', '.html', ''])
@@ -29,6 +162,81 @@ def test_timestamp_only_html_still_passes(tmp_path):
     baseline.write_text('<p>2026-11-29 12:00:00</p>\n', encoding='utf-8')
     after.write_text('<p>2026-11-29 12:05:00</p>\n', encoding='utf-8')
     assert comparator.classify_file(('index.html', baseline, after))[0] == 'timestamp_only'
+
+
+@pytest.mark.parametrize('before, after', [
+    ('<p>UP 97%</p>', '<p>UP 12%</p>'),
+    ('<a href="relay/abc12d3a/">relay</a>', '<a href="relay/abc98d3a/">relay</a>'),
+    ('Generated by <a href="https://good.example">allium</a>',
+     'Generated by <a href="https://wrong.example">allium</a>'),
+    ('<p>Last updated: unavailable</p>', '<p>Last updated: corrupt</p>'),
+    ('<img src="bandwidth-1m.svg">', '<img src="bandwidth-6m.svg">'),
+    ('<a href="#1m">View</a>', '<a href="#6m">View</a>'),
+    ('<div id="1m">same</div>', '<div id="6m">same</div>'),
+])
+def test_timestamp_normalization_does_not_hide_content_regressions(tmp_path, before, after):
+    baseline, candidate = tmp_path / 'before.html', tmp_path / 'after.html'
+    baseline.write_text(before, encoding='utf-8')
+    candidate.write_text(after, encoding='utf-8')
+    assert comparator.classify_file(('index.html', baseline, candidate))[0] == 'content_diff'
+
+
+def test_elapsed_time_text_is_still_timestamp_only(tmp_path):
+    baseline, candidate = tmp_path / 'before.html', tmp_path / 'after.html'
+    baseline.write_text('<p>1y 2mo 3d ago</p>', encoding='utf-8')
+    candidate.write_text('<p>1y 2mo 4d ago</p>', encoding='utf-8')
+    assert comparator.classify_file(('index.html', baseline, candidate))[0] == 'timestamp_only'
+
+
+@pytest.mark.parametrize('before,after', [
+    ('5 days ago', '6 days ago'),
+    ('3w 2d 5h 17m ago', '3w 2d 5h 18m ago'),
+    ('1y 2mo 3w 4d 5h ago', '1y 2mo 3w 4d 6h ago'),
+])
+def test_supported_elapsed_units_remain_timestamp_only(tmp_path, before, after):
+    baseline, candidate = tmp_path / 'before.html', tmp_path / 'after.html'
+    baseline.write_text(before, encoding='utf-8')
+    candidate.write_text(after, encoding='utf-8')
+    assert comparator.classify_file(('index.html', baseline, candidate))[0] == 'timestamp_only'
+
+
+def test_long_non_duration_text_finishes_within_bounded_time(tmp_path):
+    baseline, candidate = tmp_path / 'before.html', tmp_path / 'after.html'
+    baseline.write_text('1m ' * 25000, encoding='utf-8')
+    candidate.write_text('2m ' * 25000, encoding='utf-8')
+    result = subprocess.run([
+        sys.executable, '-c',
+        'import sys; import compare_outputs as c; print(c.classify_file(("index.html", sys.argv[1], sys.argv[2]))[0])',
+        str(baseline), str(candidate),
+    ], cwd=os.path.dirname(comparator.__file__), capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == 'content_diff'
+
+
+@pytest.mark.parametrize('prefix', ['', 'Last fetch was at '])
+@pytest.mark.parametrize('zone', ['GMT', 'UTC'])
+def test_rfc_timestamps_accept_known_producer_zones(tmp_path, prefix, zone):
+    baseline, candidate = tmp_path / 'before.html', tmp_path / 'after.html'
+    baseline.write_text(f'{prefix}Fri, 27 Feb 2026 09:08:02 {zone}.', encoding='utf-8')
+    candidate.write_text(f'{prefix}Fri, 27 Feb 2026 09:09:03 {zone}.', encoding='utf-8')
+    assert comparator.classify_file(('index.html', baseline, candidate))[0] == 'timestamp_only'
+
+
+@pytest.mark.parametrize('prefix', ['', 'Last fetch was at '])
+@pytest.mark.parametrize('zone', ['GMT', 'UTC'])
+def test_rfc_timezone_suffix_cannot_hide_content(tmp_path, prefix, zone):
+    baseline, candidate = tmp_path / 'before.html', tmp_path / 'after.html'
+    baseline.write_text(f'{prefix}Fri, 27 Feb 2026 09:08:02 {zone}', encoding='utf-8')
+    candidate.write_text(f'{prefix}Fri, 27 Feb 2026 09:08:02 {zone}_onclick_alert', encoding='utf-8')
+    assert comparator.classify_file(('index.html', baseline, candidate))[0] == 'content_diff'
+
+
+@pytest.mark.parametrize('status, expected', [('healthy', 'timestamp_only'), ('unavailable', 'content_diff')])
+def test_validation_minute_timestamps_preserve_surrounding_content(tmp_path, status, expected):
+    baseline, candidate = tmp_path / 'before.html', tmp_path / 'after.html'
+    baseline.write_text('Validation data last updated: 2026-11-29 12:00 UTC; healthy', encoding='utf-8')
+    candidate.write_text(f'Validation data last updated: 2026-11-29 12:05 UTC; {status}', encoding='utf-8')
+    assert comparator.classify_file(('index.html', baseline, candidate))[0] == expected
 
 
 @pytest.mark.parametrize('after_bytes, ending', [
