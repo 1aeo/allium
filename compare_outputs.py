@@ -12,7 +12,7 @@ Optimized for ~21k file pairs:
   - ProcessPoolExecutor across all CPUs (3.8x measured speedup)
   - Early exit for byte-identical files (skip regex entirely)
   - Single combined regex instead of 8 separate passes
-  - Binary files compared by size only
+  - Binary files compared byte-for-byte
 
 Exit codes:
   0 = no real content differences (timestamp-only changes are expected)
@@ -33,7 +33,7 @@ from concurrent.futures import ProcessPoolExecutor
 # Constants
 # ---------------------------------------------------------------------------
 
-# File extensions treated as binary — compare by size only, never read as text
+# File extensions treated as binary — never normalize their content
 BINARY_EXTENSIONS = frozenset({
     '.png', '.jpg', '.jpeg', '.gif', '.ico', '.svg',
     '.woff', '.woff2', '.ttf', '.eot',
@@ -112,36 +112,32 @@ def classify_file(args):
     rel_path, baseline_path, after_path = args
     ext = os.path.splitext(rel_path)[1].lower()
 
-    # Binary files: compare by size only (never read content)
-    if ext in BINARY_EXTENSIONS:
-        try:
-            if os.path.getsize(baseline_path) == os.path.getsize(after_path):
-                return ('identical', rel_path)
-        except OSError:
-            pass
-        return ('content_diff', rel_path)
-
-    # Read both files as text
+    # Compare bytes first, including images and undecodable assets. Equal sizes
+    # alone cannot establish that chart pixels or other binary content match.
     try:
-        with open(baseline_path, 'r', errors='replace') as f:
-            baseline_text = f.read()
-        with open(after_path, 'r', errors='replace') as f:
-            after_text = f.read()
-    except Exception:
+        with open(baseline_path, 'rb') as f:
+            baseline_bytes = f.read()
+        with open(after_path, 'rb') as f:
+            after_bytes = f.read()
+    except OSError:
         return ('error', rel_path)
 
     # Fast path: raw content byte-identical — no regex needed
-    if baseline_text == after_text:
+    if baseline_bytes == after_bytes:
         return ('identical', rel_path)
 
-    # Non-HTML text files (css/js/json): any difference is real
-    if ext in DIRECT_COMPARE_EXTENSIONS:
+    if ext in BINARY_EXTENSIONS or ext in DIRECT_COMPARE_EXTENSIONS:
+        return ('content_diff', rel_path)
+    try:
+        baseline_text = baseline_bytes.decode('utf-8')
+        after_text = after_bytes.decode('utf-8')
+    except UnicodeDecodeError:
         return ('content_diff', rel_path)
 
     # HTML files: selective line-level normalization.
     # Only normalize lines that actually differ (typically ~5-20 out of ~2500).
-    baseline_lines = baseline_text.splitlines()
-    after_lines = after_text.splitlines()
+    baseline_lines = baseline_text.splitlines(keepends=True)
+    after_lines = after_text.splitlines(keepends=True)
 
     if len(baseline_lines) != len(after_lines):
         # Line count changed — fall back to full normalization
@@ -278,21 +274,14 @@ def print_report(args, results, only_baseline, only_after, common,
         print()
 
     # Files only in one directory
-    if only_baseline:
-        print(f"FILES ONLY IN BASELINE ({len(only_baseline)}):")
-        for f in only_baseline[:20]:
-            print(f"  - {f}")
-        if len(only_baseline) > 20:
-            print(f"  ... and {len(only_baseline) - 20} more")
-        print()
-
-    if only_after:
-        print(f"FILES ONLY IN AFTER ({len(only_after)}):")
-        for f in only_after[:20]:
-            print(f"  - {f}")
-        if len(only_after) > 20:
-            print(f"  ... and {len(only_after) - 20} more")
-        print()
+    for label, files in [('BASELINE', only_baseline), ('AFTER', only_after)]:
+        if files:
+            print(f"FILES ONLY IN {label} ({len(files)}):")
+            for path in files[:20]:
+                print(f"  - {path}")
+            if len(files) > 20:
+                print(f"  ... and {len(files) - 20} more")
+            print()
 
     # Unified diffs for content changes (unless --quiet)
     if results['content_diff'] and not args.quiet:
@@ -313,15 +302,14 @@ def print_report(args, results, only_baseline, only_after, common,
     )
 
     # Verdict
-    if not results['content_diff'] and not only_baseline and not only_after:
+    total_issues = sum(len(files) for files in (
+        results['content_diff'], results['error'], only_baseline, only_after,
+    ))
+    if not total_issues:
         print("PASS - No real content differences found")
     else:
-        total_issues = (
-            len(results['content_diff'])
-            + len(only_baseline)
-            + len(only_after)
-        )
-        print(f"REVIEW NEEDED - {total_issues} file(s) with real differences")
+        print(f"REVIEW NEEDED - {total_issues} file(s) with differences or read errors")
+    return total_issues
 
 
 # ---------------------------------------------------------------------------
@@ -387,10 +375,10 @@ def main():
     t1 = time.time()
 
     # Phase 2: Parallel classify — distribute file pairs across workers
-    work_items = [
+    work_items = (
         (fp, baseline_files[fp], after_files[fp])
         for fp in common
-    ]
+    )
 
     results = {
         'identical': [],
@@ -407,16 +395,13 @@ def main():
     t2 = time.time()
 
     # Phase 3: Report — summary, diffs, timing, verdict
-    print_report(
+    total_issues = print_report(
         args, results, only_baseline, only_after, common,
         baseline_files, after_files, t0, t1, t2,
     )
 
     # Exit code: 0 = clean, 1 = real diffs, 2 = usage error (above)
-    has_real_diffs = bool(
-        results['content_diff'] or only_baseline or only_after
-    )
-    sys.exit(1 if has_real_diffs else 0)
+    sys.exit(1 if total_issues else 0)
 
 
 if __name__ == '__main__':
