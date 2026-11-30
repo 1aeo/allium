@@ -13,6 +13,7 @@ Allium is a static site generator with minimal attack surface:
 | HTML Injection | Centralized escaping utilities (`lib/html_escape_utils.py`) |
 | SSRF / Unsafe URLs | CLI URL scheme and `--base-url` validation (`allium.py::validate_url_arguments`) |
 | Path Traversal | Output directory and sanitized path-component validation |
+| Output symlink swaps | Rooted file operations pin descendant directories on supported POSIX systems |
 | SQL Injection | N/A (no database) |
 | CSRF | N/A (no forms/sessions) |
 | Supply Chain | Few dependencies: Jinja2, plus cairocffi, numpy and (optional) zlib-ng for PNG charts |
@@ -24,6 +25,18 @@ Allium is a static site generator with minimal attack surface:
 - **URL scheme and `--base-url` validation**: `allium.py::validate_url_arguments()` parses `--onionoo-details-url`, `--onionoo-uptime-url`, `--onionoo-bandwidth-url`, `--aroi-url`, `--exit-dns-health-url`, and `--base-url` with `urllib.parse.urlsplit`, rejecting non-`http`/`https` schemes (e.g., `file://`, `ftp://`) and rejecting scheme-relative `//...` or bare `/` `--base-url` values (including browser-normalized whitespace/backslash variants)
 - **IP validation**: Python `ipaddress` module via `lib/ip_utils.py` for safe parsing
 - **Static output**: No server-side code execution
+
+Output writers use `lib/file_io_utils.py` for exclusive temporary files and
+atomic publication. On systems with POSIX directory-descriptor support, file
+creation, reads, replacement, and cleanup stay anchored to the selected output
+root and reject symlink descendants, including links swapped in during a build.
+An explicitly selected symlinked `--out` root remains supported.
+
+Platforms without these descriptor operations use a checked-path fallback.
+It preserves ordinary generation and rejects links found during validation,
+but cannot provide the same guarantee against concurrent directory replacement.
+On those platforms, only trusted processes should be able to modify the output
+tree during generation.
 
 ## Running Security Checks
 
