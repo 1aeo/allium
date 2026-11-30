@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from statistics import median
 
 from ..pressure_history import (
-    HIGH_SHARE, guard_below_since, hsdir_noise, series_latest, series_window, status_since,
+    HIGH_SHARE, guard_below_since, hsdir_noise, series_latest, series_window,
 )
 from .render import CREDIT, LEFT, PLOT_WIDTH, WIDTH, _header
 from .series import PERIOD_SPAN
@@ -94,21 +94,57 @@ def _open(document, field, period, flags=False, end=None, partial=None):
     return (stamps, values) if _enough(values) else None
 
 
-def _count_marker_color(count, p90, census):
-    """Marker color from the same count boundaries as the stroke.
+def _count_status(count, p90, census):
+    """``usual``, ``elevated``, or ``high`` from the same count boundaries as the stroke.
 
     The usual range and the 10% line are shares of the chart's median publishers, drawn as
-    relay counts. A day whose own publisher count differs from that median keeps its share
-    in the label, and the dot follows the count band it sits in.
+    relay counts. A day whose own publisher count differs from that median is judged by its
+    count, not by its share.
     """
     if count is None or p90 is None or not census:
-        return GREEN
-    usual = p90 / 100.0 * census
-    if count <= usual:
-        return GREEN
+        return None
+    if count <= p90 / 100.0 * census:
+        return "usual"
     if p90 < HIGH_SHARE and count <= HIGH_SHARE / 100.0 * census:
-        return ORANGE
-    return RED
+        return "elevated"
+    return "high"
+
+
+def _count_marker_color(count, p90, census):
+    """Dot color for one day's count. It matches the band the stroke uses."""
+    return {"usual": GREEN, "elevated": ORANGE, "high": RED}.get(_count_status(count, p90, census), GREEN)
+
+
+def _status_since_counts(document, p90, census, partial):
+    """``(status, day)`` of the newest count-band run, using the chart's own census."""
+    if p90 is None or not census:
+        return None, None
+    partial = partial or set()
+    points = []
+    for key in sorted(day_key for day_key in (document.get("days") or {}) if isinstance(day_key, str)):
+        try:
+            day = datetime.strptime(key, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if day in partial:
+            continue
+        row = document["days"][key] or {}
+        share = row.get("overload_share")
+        if not isinstance(share, (int, float)):
+            continue
+        count = _stored_count(row, share)
+        if count is None:
+            continue
+        points.append((day, count))
+    if not points:
+        return None, None
+    current = _count_status(points[-1][1], p90, census)
+    began, previous = points[-1][0], points[-1][0]
+    for day, count in reversed(points):
+        if previous - day > timedelta(days=1) or _count_status(count, p90, census) != current:
+            break
+        began, previous = day, day
+    return current, began
 
 
 def _band(document, key):
@@ -262,7 +298,7 @@ def overload_chart(document, period):
     if census is None:
         return None
     p10, p90 = _band(document, "overload")
-    status, began, _share = status_since(document, p90 if p90 is not None else HIGH_SHARE, partial)
+    status, began = _status_since_counts(document, p90, census, partial)
     latest_day, latest = latest_points["overload_share"]
     latest_count = _stored_count(document["days"].get(latest_day.isoformat()) or {}, latest) if latest_day else None
     svg = Svg(WIDTH)

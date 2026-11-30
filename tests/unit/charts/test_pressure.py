@@ -74,6 +74,17 @@ def test_overload_dot_uses_that_days_count_when_the_census_differs():
     assert "2,000 · 20%" in text
 
 
+def test_overload_subtitle_follows_the_count_band():
+    """216 of 12,000 is a 1.8% share, and it is above the 190-relay usual range."""
+    document = _document()
+    document["days"]["2026-11-10"].update(
+        overload_publishers=12000, overload_overloaded=216, overload_share=1.8)
+    text = _drawn(overload_chart(document, "1m"))
+    assert "Elevated since Nov 10" in text
+    assert "Usual since" not in text
+    assert "216 relays (1.8%)" in text
+
+
 def test_overload_marker_follows_the_count_band_when_the_day_differs():
     """216 of 12,000 is 1.8% (inside p90) but above the 190-relay usual range, so the dot is orange."""
     document = _document()
