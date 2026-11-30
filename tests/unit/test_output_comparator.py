@@ -71,6 +71,55 @@ def test_explicit_symlinked_root_can_be_inventoried(tmp_path):
     assert set(comparator.get_files(link)) == {'index.html'}
 
 
+def test_regular_file_symlink_is_rejected_during_inventory(tmp_path):
+    target = tmp_path / 'outside.html'
+    target.write_text('outside content', encoding='utf-8')
+    output = tmp_path / 'output'
+    output.mkdir()
+    (output / 'index.html').symlink_to(target)
+    with pytest.raises(OSError, match='non-regular'):
+        comparator.get_files(output)
+
+
+def test_file_swapped_for_symlink_after_inventory_is_not_read(tmp_path):
+    output = tmp_path / 'output'
+    output.mkdir()
+    path = output / 'index.html'
+    path.write_text('generated', encoding='utf-8')
+    inventory = comparator.get_files(output)
+    target = tmp_path / 'outside.html'
+    target.write_text('outside content', encoding='utf-8')
+    path.unlink()
+    path.symlink_to(target)
+    assert comparator.classify_file(('index.html', inventory['index.html'], target))[0] == 'error'
+
+
+def test_symlink_swap_is_rejected_without_o_nofollow(tmp_path, monkeypatch):
+    path = tmp_path / 'index.html'
+    path.write_text('generated', encoding='utf-8')
+    target = tmp_path / 'outside.html'
+    target.write_text('outside content', encoding='utf-8')
+    original_open = os.open
+
+    def swap_before_open(name, flags, *args, **kwargs):
+        path.unlink()
+        path.symlink_to(target)
+        return original_open(name, flags, *args, **kwargs)
+
+    monkeypatch.delattr(comparator.os, 'O_NOFOLLOW', raising=False)
+    monkeypatch.setattr(comparator.os, 'open', swap_before_open)
+    assert comparator.classify_file(('index.html', path, target))[0] == 'error'
+
+
+def test_regular_hard_links_remain_comparable(tmp_path):
+    target = tmp_path / 'chart.png'
+    target.write_bytes(b'chart bytes')
+    linked = tmp_path / 'linked.png'
+    os.link(target, linked)
+    assert set(comparator.get_files(tmp_path)) == {'chart.png', 'linked.png'}
+    assert comparator.classify_file(('chart.png', target, linked))[0] == 'identical'
+
+
 @pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='requires named pipes')
 def test_fifo_is_rejected_during_inventory(tmp_path):
     os.mkfifo(tmp_path / 'blocked')
@@ -137,6 +186,49 @@ def test_elapsed_time_text_is_still_timestamp_only(tmp_path):
     baseline.write_text('<p>1y 2mo 3d ago</p>', encoding='utf-8')
     candidate.write_text('<p>1y 2mo 4d ago</p>', encoding='utf-8')
     assert comparator.classify_file(('index.html', baseline, candidate))[0] == 'timestamp_only'
+
+
+@pytest.mark.parametrize('before,after', [
+    ('5 days ago', '6 days ago'),
+    ('3w 2d 5h 17m ago', '3w 2d 5h 18m ago'),
+    ('1y 2mo 3w 4d 5h ago', '1y 2mo 3w 4d 6h ago'),
+])
+def test_supported_elapsed_units_remain_timestamp_only(tmp_path, before, after):
+    baseline, candidate = tmp_path / 'before.html', tmp_path / 'after.html'
+    baseline.write_text(before, encoding='utf-8')
+    candidate.write_text(after, encoding='utf-8')
+    assert comparator.classify_file(('index.html', baseline, candidate))[0] == 'timestamp_only'
+
+
+def test_long_non_duration_text_finishes_within_bounded_time(tmp_path):
+    baseline, candidate = tmp_path / 'before.html', tmp_path / 'after.html'
+    baseline.write_text('1m ' * 25000, encoding='utf-8')
+    candidate.write_text('2m ' * 25000, encoding='utf-8')
+    result = subprocess.run([
+        sys.executable, '-c',
+        'import sys; import compare_outputs as c; print(c.classify_file(("index.html", sys.argv[1], sys.argv[2]))[0])',
+        str(baseline), str(candidate),
+    ], cwd=os.path.dirname(comparator.__file__), capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == 'content_diff'
+
+
+@pytest.mark.parametrize('prefix', ['', 'Last fetch was at '])
+@pytest.mark.parametrize('zone', ['GMT', 'UTC'])
+def test_rfc_timestamps_accept_known_producer_zones(tmp_path, prefix, zone):
+    baseline, candidate = tmp_path / 'before.html', tmp_path / 'after.html'
+    baseline.write_text(f'{prefix}Fri, 27 Feb 2026 09:08:02 {zone}.', encoding='utf-8')
+    candidate.write_text(f'{prefix}Fri, 27 Feb 2026 09:09:03 {zone}.', encoding='utf-8')
+    assert comparator.classify_file(('index.html', baseline, candidate))[0] == 'timestamp_only'
+
+
+@pytest.mark.parametrize('prefix', ['', 'Last fetch was at '])
+@pytest.mark.parametrize('zone', ['GMT', 'UTC'])
+def test_rfc_timezone_suffix_cannot_hide_content(tmp_path, prefix, zone):
+    baseline, candidate = tmp_path / 'before.html', tmp_path / 'after.html'
+    baseline.write_text(f'{prefix}Fri, 27 Feb 2026 09:08:02 {zone}', encoding='utf-8')
+    candidate.write_text(f'{prefix}Fri, 27 Feb 2026 09:08:02 {zone}_onclick_alert', encoding='utf-8')
+    assert comparator.classify_file(('index.html', baseline, candidate))[0] == 'content_diff'
 
 
 @pytest.mark.parametrize('status, expected', [('healthy', 'timestamp_only'), ('unavailable', 'content_diff')])

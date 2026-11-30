@@ -76,14 +76,15 @@ VOLATILE_RE = re.compile(
     r'Last fetch was at (?:'
     r'(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{1,2} '
     r'(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) '
-    r'\d{4} \d{2}:\d{2}:\d{2} \w+'
+    r'\d{4} \d{2}:\d{2}:\d{2} (?:GMT|UTC)(?!\w)'
     r'|\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}'
     r')'
     r'|fetched \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}'
     r'|\d+ (?:second|minute|hour|day|week|month|year)s?\s*ago'  # "5 days ago"
     # Bare 1m/6m tokens are chart filenames, fragments and IDs, not elapsed time.
-    r'|(?<!\w)\d+(?:mo|[ywdhms])(?:\s*\d+(?:mo|[ywdhms]))*\s+ago(?!\w)'
-    r'|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} \w+'  # RFC 2822 date
+    # Producers emit at most three units; a five-unit bound also keeps failed matches linear.
+    r'|(?<!\w)\d+(?:mo|[ywdhms])(?:\s+\d+(?:mo|[ywdhms])){0,4}\s+ago(?!\w)'
+    r'|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} (?:GMT|UTC)(?!\w)'  # RFC 2822 date
     r'|\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}'           # ISO datetime
     r'|\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC'             # AROI validation time (minute precision)
     r'|aeo1_generation_timestamp_seconds \d+'          # Prometheus metrics generation epoch
@@ -170,7 +171,7 @@ def get_files(directory):
                 raise OSError(f"cannot inventory nested directory symlink: {path}")
         for fname in filenames:
             full = os.path.join(root, fname)
-            if not stat.S_ISREG(os.stat(full).st_mode):
+            if not stat.S_ISREG(os.lstat(full).st_mode):
                 raise OSError(f"cannot compare non-regular output file: {full}")
             rel = os.path.relpath(full, directory)
             files[rel] = full
@@ -182,9 +183,26 @@ def get_files(directory):
 # ---------------------------------------------------------------------------
 
 def _read_bytes(path):
-    """Read regular files only; a replaced path or FIFO must not block a worker."""
+    """Read regular files only; symlinks and FIFOs must not escape or block a worker."""
     def opener(name, flags):
-        return os.open(name, flags | getattr(os, 'O_NONBLOCK', 0))
+        nofollow = getattr(os, 'O_NOFOLLOW', 0)
+        before = None if nofollow else os.lstat(name)
+        if before is not None and not stat.S_ISREG(before.st_mode):
+            raise OSError(f"cannot compare non-regular output file: {name}")
+        descriptor = os.open(name, flags | nofollow | getattr(os, 'O_NONBLOCK', 0))
+        if before is not None:
+            # Without O_NOFOLLOW, verify the opened inode and the path again
+            # before reading, so a link swapped in after lstat cannot escape.
+            try:
+                after = os.lstat(name)
+                if (not stat.S_ISREG(after.st_mode)
+                        or not os.path.samestat(before, os.fstat(descriptor))
+                        or not os.path.samestat(before, after)):
+                    raise OSError(f"output file changed while opening: {name}")
+            except BaseException:
+                os.close(descriptor)
+                raise
+        return descriptor
 
     with open(path, 'rb', opener=opener) as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
