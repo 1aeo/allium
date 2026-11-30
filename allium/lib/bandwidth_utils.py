@@ -5,8 +5,9 @@ This module provides shared functions for calculating bandwidth statistics
 to enable historic bandwidth leaderboard categories similar to uptime leaderboards.
 """
 
-import statistics
 import math
+import statistics
+from datetime import datetime, timezone
 
 from .statistical_utils import StatisticalUtils
 from .time_utils import ONIONOO_HISTORY_PERIODS, parse_onionoo_timestamp
@@ -198,9 +199,9 @@ def _calculate_growth_trend(operator_relays, bandwidth_map, period):
     if period != '6_months':
         return None
 
-    # Shared daily-totals aggregation (bandwidth_map already built by caller)
-    daily_totals = extract_operator_daily_bandwidth_totals(
-        operator_relays, None, period, bandwidth_map)['daily_totals']
+    # Reuse the timestamp-aligned observations used by operator averages.
+    stamps, daily_totals = _operator_bandwidth_series(
+        operator_relays, None, period, bandwidth_map)
 
     if len(daily_totals) < 60:  # Need at least ~2 months
         return None
@@ -223,33 +224,13 @@ def _calculate_growth_trend(operator_relays, bandwidth_map, period):
     else:
         trend_desc = "Stable"
     
-    # Try to get actual data collection date
-    data_end = None
-    for relay in operator_relays:
-        fingerprint = relay.get('fingerprint', '')
-        relay_bandwidth = bandwidth_map.get(fingerprint)
-        if relay_bandwidth and relay_bandwidth.get('read_history'):
-            period_data = relay_bandwidth['read_history'].get(period, {})
-            if period_data.get('last'):
-                try:
-                    data_end = parse_onionoo_timestamp(period_data['last'])
-                    break
-                except:
-                    pass
-    
-    # Create display with actual dates if available
-    if data_end:
-        import datetime
-        recent_start = data_end - datetime.timedelta(days=third)
-        older_start = data_end - datetime.timedelta(days=len(daily_totals))
-        older_end = data_end - datetime.timedelta(days=len(daily_totals) - third)
-        
-        recent_display = f"most recent ({recent_start.strftime('%b %d')} - {data_end.strftime('%b %d, %Y')})"
-        older_display = f"least recent ({older_start.strftime('%b %d')} - {older_end.strftime('%b %d, %Y')})"
-        
-        display = f"{trend_desc} ({growth_rate:+.1f}%) for {recent_display} vs {older_display}"
-    else:
-        display = f"{trend_desc} ({growth_rate:+.1f}%)"
+    # These are thirds of observed slots, as before. Missing dates are not
+    # zero traffic, and labels must describe the actual observations compared.
+    recent_start, data_end = (datetime.fromtimestamp(stamp, timezone.utc) for stamp in (stamps[-third], stamps[-1]))
+    older_start, older_end = (datetime.fromtimestamp(stamp, timezone.utc) for stamp in (stamps[0], stamps[third - 1]))
+    recent_display = f"most recent ({recent_start.strftime('%b %d')} - {data_end.strftime('%b %d, %Y')})"
+    older_display = f"least recent ({older_start.strftime('%b %d')} - {older_end.strftime('%b %d, %Y')})"
+    display = f"{trend_desc} ({growth_rate:+.1f}%) for {recent_display} vs {older_display}"
     
     return {
         'growth_rate': growth_rate,
@@ -294,68 +275,86 @@ def calculate_bandwidth_reliability_metrics(
     
     return metrics
 
-def extract_operator_daily_bandwidth_totals(operator_relays, bandwidth_data, time_period, bandwidth_map=None):
+# Onionoo BandwidthDocumentWriter's native bucket sizes in seconds.
+# Unlike uptime, bandwidth uses daily 1M/6M, two-day 1Y, and ten-day 5Y slots.
+_BANDWIDTH_INTERVALS = {'1_month': 86400, '6_months': 86400, '1_year': 172800, '5_years': 864000}
+
+
+def _finite_history_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
+def _scaled_history_value(value, factor):
+    """A valid normalized observation in original bytes/s, or None for a gap."""
+    if not _finite_history_number(value) or value > 999:
+        return None
+    scaled = value * factor
+    return scaled if _finite_history_number(scaled) else None
+
+
+def _operator_bandwidth_series(operator_relays, bandwidth_data, period, bandwidth_map=None):
+    """Observed read-bandwidth sums at matching UTC bucket midpoints.
+
+    A null or absent sample contributes nothing, but a time with no observations
+    is omitted rather than invented as zero. Incompatible resolutions/off-grid
+    blocks are skipped, never interpolated. Preserve member addition order.
+    The extent is the union of supplied observations, not a new window anchored
+    to document publication: Onionoo's history keys refer to each relay's last
+    known history. Work is bounded by the supplied arrays, never the date span.
+    Source: https://metrics.torproject.org/onionoo.html#history and
+    Onionoo writer/{BandwidthDocumentWriter,GraphHistoryCompiler}.java.
     """
-    Calculate daily total bandwidth for an operator.
-    
-    OPTIMIZATION: Accepts pre-built bandwidth_map for batch processing. When processing
-    multiple operators, build the map once with build_bandwidth_map() and pass it to
-    each call to avoid rebuilding the map ~3000+ times.
-    
-    Args:
-        operator_relays (list): List of relay objects for the operator
-        bandwidth_data (dict): Bandwidth data from Onionoo API (used only if bandwidth_map is None)
-        time_period (str): Time period key (e.g., '6_months', '1_year')
-        bandwidth_map (dict, optional): Pre-built fingerprint->bandwidth mapping for batch processing
-        
-    Returns:
-        dict: Contains daily_totals, average_daily_total, and valid_days
-    """
-    if not operator_relays:
-        return {'daily_totals': [], 'average_daily_total': 0.0, 'valid_days': 0}
-    
-    # Use pre-built map if provided, otherwise build one (backwards compatibility)
+    if not operator_relays or period not in _BANDWIDTH_INTERVALS:
+        return [], []
     if bandwidth_map is None:
-        if not bandwidth_data:
-            return {'daily_totals': [], 'average_daily_total': 0.0, 'valid_days': 0}
         bandwidth_map = build_bandwidth_map(bandwidth_data)
-    
-    # Collect relay bandwidth arrays
-    relay_arrays = []
+    interval = _BANDWIDTH_INTERVALS[period]
+    totals = {}
     for relay in operator_relays:
-        fingerprint = relay.get('fingerprint', '')
-        relay_bandwidth = bandwidth_map.get(fingerprint)
-        if relay_bandwidth and relay_bandwidth.get('read_history'):
-            period_data = relay_bandwidth['read_history'].get(time_period, {})
-            if period_data.get('values') and period_data.get('factor'):
-                relay_arrays.append({
-                    'values': period_data['values'],
-                    'factor': period_data['factor']
-                })
-    
-    if not relay_arrays:
-        return {'daily_totals': [], 'average_daily_total': 0.0, 'valid_days': 0}
-    
-    # Calculate daily totals
-    max_length = max(len(r['values']) for r in relay_arrays)
-    daily_totals = []
-    
-    for day_index in range(max_length):
-        day_total = valid_count = 0
-        for relay_data in relay_arrays:
-            if day_index < len(relay_data['values']):
-                value = relay_data['values'][day_index]
-                if value is not None and isinstance(value, (int, float)) and value >= 0:
-                    day_total += value * relay_data['factor']
-                    valid_count += 1
-        
-        if valid_count > 0:
-            daily_totals.append(day_total)
-    
-    avg_daily = statistics.mean(daily_totals) if daily_totals else 0.0
+        row = bandwidth_map.get(relay.get('fingerprint'))
+        history = row.get('read_history') if isinstance(row, dict) else None
+        block = history.get(period) if isinstance(history, dict) else None
+        if not isinstance(block, dict) or block.get('interval') != interval:
+            continue
+        first, last = (parse_onionoo_timestamp(block.get(key)) for key in ('first', 'last'))
+        values, factor = block.get('values'), block.get('factor')
+        if (first is None or last is None or not isinstance(values, (list, tuple))
+                or not values or not factor or not _finite_history_number(factor)):
+            continue
+        first, last = int(first.timestamp()), int(last.timestamp())
+        if (first - interval // 2) % interval or last != first + (len(values) - 1) * interval:
+            continue
+        for index, value in enumerate(values):
+            scaled = _scaled_history_value(value, factor)
+            if scaled is None:
+                continue
+            stamp = first + index * interval
+            total = totals.get(stamp, 0) + scaled
+            if not _finite_history_number(total):
+                return [], []  # an overflowing sum is not a usable operator statistic
+            totals[stamp] = total
+    stamps = sorted(totals)
+    return stamps, [totals[stamp] for stamp in stamps]
+
+
+def extract_operator_daily_bandwidth_totals(operator_relays, bandwidth_data, time_period, bandwidth_map=None):
+    """Sum matching observed read-bandwidth buckets, then average their totals.
+
+    ``bandwidth_data`` builds a lookup only when no prebuilt map is supplied;
+    its publication time does not trim provided history. The legacy names count
+    observed buckets (daily for 1M/6M, two-day for 1Y, ten-day for 5Y). No missing
+    sample is treated as measured zero, and missing metadata is not aligned by
+    array index. All three public result fields retain their existing types.
+    """
+    _stamps, daily_totals = _operator_bandwidth_series(operator_relays, bandwidth_data, time_period, bandwidth_map)
     return {
         'daily_totals': daily_totals,
-        'average_daily_total': avg_daily,
+        'average_daily_total': statistics.mean(daily_totals) if daily_totals else 0.0,
         'valid_days': len(daily_totals)
     }
 
