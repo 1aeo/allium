@@ -283,7 +283,9 @@ def _validate_onionoo_document(data) -> bool:
         isinstance(published, str)
         and published != ""
         and isinstance(data.get("relays"), list)
-        and all(isinstance(relay, dict) for relay in data['relays'])
+        and all(isinstance(relay, dict)
+                and isinstance(relay.get('fingerprint'), str)
+                and relay['fingerprint'].strip() for relay in data['relays'])
     )
 
 

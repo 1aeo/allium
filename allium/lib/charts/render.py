@@ -474,11 +474,13 @@ class ChartWriter(object):
                     if not stat.S_ISREG(output_fd.stat(temporary, follow_symlinks=False).st_mode):
                         raise OSError("chart cache entry changed to a non-regular file")
                     output_fd.replace(temporary, os.path.basename(path))
+                    temporary = None
                 finally:
-                    try:
-                        output_fd.unlink(temporary)
-                    except FileNotFoundError:
-                        pass
+                    if temporary is not None:
+                        try:
+                            output_fd.unlink(temporary)
+                        except FileNotFoundError:
+                            pass
 
     def _drop_versions(self, keep=None):
         """Delete the cache's drawing-version folders but ``keep``; nothing else under ``cache_root``."""

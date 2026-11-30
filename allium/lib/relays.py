@@ -646,6 +646,7 @@ class Relays:
             # Apply results to individual relays
             for relay in self.json["relays"]:
                 fingerprint = relay.get('fingerprint', '')
+                relay.pop('_invalid_uptime_periods', None)
                 
                 # Note: uptime_display was already calculated in _preprocess_template_data()
                 # No need to recalculate here since uptime API doesn't modify running/last_restarted/last_seen
@@ -655,6 +656,9 @@ class Relays:
                     relay["uptime_percentages"] = relay_uptime_data[fingerprint]['uptime_percentages']
                     # Store datapoints for AROI leaderboard breakdown display
                     relay["_uptime_datapoints"] = relay_uptime_data[fingerprint].get('uptime_datapoints', {})
+                    invalid_periods = relay_uptime_data[fingerprint].get('invalid_uptime_periods')
+                    if invalid_periods:
+                        relay['_invalid_uptime_periods'] = invalid_periods
                     # Store flag data for flag reliability analysis
                     relay["_flag_uptime_data"] = relay_uptime_data[fingerprint]['flag_data']
                 else:

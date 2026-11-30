@@ -11,6 +11,7 @@ This module provides:
 """
 
 import hashlib
+import errno
 import json
 import os
 import re
@@ -22,8 +23,25 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Union
 from .error_handlers import handle_file_io_errors, handle_json_errors
 
+try:
+    import fcntl as _fcntl
+except ImportError:  # Windows
+    _fcntl = None
+try:
+    import msvcrt as _msvcrt
+except ImportError:  # POSIX
+    _msvcrt = None
+
 
 _WRITE_SLICE_CHARS = 1 << 24
+_CACHE_LOCK_NAME = '.allium-cache.lock'
+_CACHE_TEMP_MAX_AGE = 3600
+_CACHE_TEMP_MAX_REMOVALS = 64
+_LOCK_UNAVAILABLE_ERRNOS = {errno.ENOSYS, errno.EOPNOTSUPP, errno.ENOLCK,
+                            getattr(errno, 'ENOTSUP', errno.EOPNOTSUPP)}
+# Only this lock-aware namespace is reclaimable. Legacy UUID-only files might
+# belong to an older writer that does not participate in the lock protocol.
+_CACHE_TEMP_NAME = re.compile(r'^\..+\.json\.cache-[0-9a-f]{32}\.tmp$')
 
 
 def _rooted_parts(path, root):
@@ -293,33 +311,151 @@ def _target_mode(parent, name, refuse_symlink):
 
 
 @contextmanager
+def _atomic_in_directory(parent, name, mode, encoding, refuse_symlink=False, temporary_tag=''):
+    """Publish through an already pinned parent; callers may hold a cache lock."""
+    target_mode = _target_mode(parent, name, refuse_symlink)
+    temporary = None
+    try:
+        temporary_name = f".{name}.{temporary_tag}{uuid.uuid4().hex}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_CLOEXEC', 0)
+        descriptor = parent.open(temporary_name, flags, target_mode if target_mode is not None else 0o666)
+        temporary = temporary_name
+        try:
+            with os.fdopen(descriptor, mode, encoding=encoding if mode == "w" else None, closefd=False) as handle:
+                _track_handle(handle, parent, temporary)
+                if target_mode is not None:
+                    _chmod_handle(handle, target_mode)
+                yield handle
+        finally:
+            os.close(descriptor)
+        if refuse_symlink:
+            _target_mode(parent, name, True)
+        parent.replace(temporary, name)
+        temporary = None  # The name no longer belongs to us after publication.
+    finally:
+        if temporary is not None:
+            try:
+                parent.unlink(temporary)
+            except FileNotFoundError:
+                pass
+
+
+@contextmanager
 def _rooted_atomic_file(path, mode, encoding, root, refuse_symlink):
     with _safe_parent(path, root, create=True) as (parent, name):
-        target_mode = _target_mode(parent, name, refuse_symlink)
-        temporary = None
+        with _atomic_in_directory(parent, name, mode, encoding, refuse_symlink) as handle:
+            yield handle
+
+
+def _cache_lock(descriptor, *, exclusive, blocking):
+    """Cooperating cache writers share a POSIX lock; Windows serializes them."""
+    if _fcntl is not None:
+        operation = _fcntl.LOCK_EX if exclusive else _fcntl.LOCK_SH
         try:
-            temporary_name = f".{name}.{uuid.uuid4().hex}.tmp"
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_CLOEXEC', 0)
-            descriptor = parent.open(temporary_name, flags, target_mode if target_mode is not None else 0o666)
-            temporary = temporary_name
+            _fcntl.flock(descriptor, operation | (0 if blocking else _fcntl.LOCK_NB))
+            return True
+        except OSError as error:
+            if error.errno in _LOCK_UNAVAILABLE_ERRNOS:
+                return False
+            if not blocking and isinstance(error, BlockingIOError):
+                return False
+            raise
+    if _msvcrt is not None:
+        while True:
+            os.lseek(descriptor, 0, os.SEEK_SET)
             try:
-                with os.fdopen(descriptor, mode, encoding=encoding if mode == "w" else None, closefd=False) as handle:
-                    _track_handle(handle, parent, temporary)
-                    if target_mode is not None:
-                        _chmod_handle(handle, target_mode)
-                    yield handle
-            finally:
-                os.close(descriptor)
-            if refuse_symlink:
-                _target_mode(parent, name, True)
-            parent.replace(temporary, name)
-            temporary = None  # The name no longer belongs to us after publication.
-        finally:
-            if temporary is not None:
+                _msvcrt.locking(descriptor, _msvcrt.LK_NBLCK, 1)
+                return True
+            except OSError as error:
+                if error.errno in _LOCK_UNAVAILABLE_ERRNOS:
+                    return False
+                if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                if not blocking:
+                    return False
+                time.sleep(0.05)
+    return False  # Unknown platforms keep atomic writes, but never reclaim without a lock.
+
+
+def _cache_unlock(descriptor):
+    if _fcntl is not None:
+        _fcntl.flock(descriptor, _fcntl.LOCK_UN)
+    elif _msvcrt is not None:
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        _msvcrt.locking(descriptor, _msvcrt.LK_UNLCK, 1)
+
+
+@contextmanager
+def _cache_lock_file(parent):
+    """Keep one cache-local lock inode permanently; removing it splits writers' locks.
+
+    POSIX flock needs only read access, so a shared-directory writer need not
+    own the existing lock file. Creation follows the same umask as cache files.
+    """
+    access = os.O_RDONLY if _fcntl is not None else os.O_RDWR
+    try:
+        descriptor = parent.open(_CACHE_LOCK_NAME, access)
+    except FileNotFoundError:
+        try:
+            descriptor = parent.open(_CACHE_LOCK_NAME, access | os.O_CREAT | os.O_EXCL, 0o666)
+        except FileExistsError:
+            descriptor = parent.open(_CACHE_LOCK_NAME, access)
+    try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise OSError('cache lock must be a regular file without other hard links')
+        # msvcrt supports locking beyond EOF, so this file never needs content.
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def _reclaim_cache_temporaries(parent, descriptor):
+    """Remove at most 64 expired cache partials, only while no writer can be active."""
+    if not _cache_lock(descriptor, exclusive=True, blocking=False):
+        return 0
+    removed = 0
+    cutoff = time.time() - _CACHE_TEMP_MAX_AGE
+    try:
+        # Cache-directory only, non-recursive: never scan generated HTML or chart trees.
+        with parent.scandir() as entries:
+            for entry in entries:
+                if not _CACHE_TEMP_NAME.fullmatch(entry.name):
+                    continue
                 try:
-                    parent.unlink(temporary)
-                except FileNotFoundError:
-                    pass
+                    metadata = parent.stat(entry.name)
+                    if (not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1
+                            or metadata.st_mtime >= cutoff):
+                        continue
+                    parent.unlink(entry.name)
+                except OSError:
+                    continue  # A missing or inaccessible partial must not prevent a fresh cache save.
+                removed += 1
+                if removed >= _CACHE_TEMP_MAX_REMOVALS:
+                    break
+        return removed
+    except OSError:
+        return removed  # Reclamation is best effort; a scan failure must not block fresh data.
+    finally:
+        _cache_unlock(descriptor)
+
+
+@contextmanager
+def _atomic_cache_file(path, encoding):
+    path = Path(path)
+    with safe_directory(path.parent, root=path.parent) as parent, _cache_lock_file(parent) as descriptor:
+        _reclaim_cache_temporaries(parent, descriptor)
+        locked = _cache_lock(descriptor, exclusive=False, blocking=True)
+        try:
+            # Lock before creation and retain it through close, replace and cleanup.
+            # A paused writer is protected even after its data handle has closed.
+            # Only cooperating, locked writers may use the reclaimable namespace.
+            with _atomic_in_directory(parent, path.name, 'w', encoding,
+                                      temporary_tag='cache-' if locked else '') as handle:
+                yield handle
+        finally:
+            if locked:
+                _cache_unlock(descriptor)
 
 
 @contextmanager
@@ -425,6 +561,9 @@ class FileIOManager:
     def get_file_path(self, filename: str) -> Path:
         """Get full file path relative to base directory."""
         return self.base_directory / filename
+
+    def _json_writer(self, path, encoding):
+        return atomic_file(path, encoding=encoding)
     
     @handle_file_io_errors("read text file", context="")
     def read_text_file(self, filename: str, encoding: str = "utf-8") -> Optional[str]:
@@ -504,7 +643,7 @@ class FileIOManager:
         # the temp file also leaves no partial file on failure.
         serialized = json.dumps(data, indent=indent, sort_keys=sort_keys,
                                 separators=(",", ":") if indent is None else None)
-        with atomic_file(file_path, encoding=encoding) as f:
+        with self._json_writer(file_path, encoding) as f:
             # Slices keep the encoded copy small (the uptime cache is ~240MB)
             for start in range(0, len(serialized), _WRITE_SLICE_CHARS):
                 f.write(serialized[start:start + _WRITE_SLICE_CHARS])
@@ -517,6 +656,14 @@ class CacheManager(FileIOManager):
     def __init__(self, cache_directory: str):
         """Initialize with cache directory."""
         super().__init__(cache_directory)
+
+    def _json_writer(self, path, encoding):
+        return _atomic_cache_file(path, encoding)
+
+    def cleanup_stale_temporaries(self):
+        """Reclaim bounded orphan cache files, skipping all live/paused writers."""
+        with safe_directory(self.base_directory, root=self.base_directory) as parent, _cache_lock_file(parent) as descriptor:
+            return _reclaim_cache_temporaries(parent, descriptor)
     
     def save_cache(self, cache_key: str, data: Any) -> bool:
         """

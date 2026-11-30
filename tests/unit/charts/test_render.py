@@ -154,6 +154,46 @@ def test_png_publication_keeps_hardlink_and_cross_device_mtime(tmp_path, monkeyp
     assert list(tmp_path.glob(".*.tmp")) == []
 
 
+@pytest.mark.parametrize("after_publish", ["permission_denied", "reused_name"])
+def test_published_png_no_longer_owns_its_temporary_name(tmp_path, monkeypatch, after_publish):
+    from allium.lib.file_io_utils import DirectoryHandle
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    charts = writer([], {}, cache_dir=str(cache))
+    charts.cache = str(cache)
+    charts.raster = SimpleNamespace(png=lambda *args: b"generated png")
+    drawing = Svg(100).finish(40)
+    charts._png(drawing, str(tmp_path / "seed.png"))
+    output = tmp_path / "chart.png"
+    output.write_bytes(b"previous")
+    original_replace, original_unlink = DirectoryHandle.replace, DirectoryHandle.unlink
+    published = []
+
+    def publish_then_change(directory, source, destination):
+        original_replace(directory, source, destination)
+        if destination == output.name:
+            published.append(directory.path / source)
+            if after_publish == "reused_name":
+                descriptor = directory.open(source, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+                try:
+                    os.write(descriptor, b"another writer")
+                finally:
+                    os.close(descriptor)
+
+    def deny_cleanup_after_publication(directory, name):
+        if published and after_publish == "permission_denied":
+            raise PermissionError(errno.EACCES, "directory permissions changed after publication")
+        return original_unlink(directory, name)
+
+    monkeypatch.setattr(DirectoryHandle, "replace", publish_then_change)
+    monkeypatch.setattr(DirectoryHandle, "unlink", deny_cleanup_after_publication)
+    charts._png(drawing, str(output))
+    assert output.read_bytes() == b"generated png"
+    assert len(published) == 1
+    if after_publish == "reused_name":
+        assert published[0].read_bytes() == b"another writer"
+
+
 def test_relay_charts_carry_identity_title_legend_and_footnote(tmp_path):
     """A relay's bandwidth chart carries its identity, titles, legend entries, date labels and census footnote, and
     its uptime chart the page's average; each written chart's height comes back with its period."""

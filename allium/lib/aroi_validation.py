@@ -439,7 +439,10 @@ def classify_v3_tier(v3_relay_count: int, total_relay_count: int) -> str:
 
 def _calc_percentage(count: int, total: int) -> float:
     """Calculate percentage safely."""
-    return (count / total * 100) if total > 0 else 0.0
+    try:
+        return _stat_percentage(count / total * 100) if total > 0 else 0.0
+    except (TypeError, OverflowError, ZeroDivisionError):
+        return 0.0
 
 
 def _stat_number(value, default=0, integer=False):
@@ -452,6 +455,23 @@ def _stat_number(value, default=0, integer=False):
     except OverflowError:
         pass
     return default
+
+
+def _stat_percentage(value):
+    """Keep a valid reported/derived rate; use the existing unavailable default otherwise."""
+    value = _stat_number(value, None)
+    return value if value is not None and value <= 100 else 0.0
+
+
+def _proof_totals(metrics, proof_keys):
+    """Return usable total/valid aggregates, or None when their sums overflow or conflict."""
+    proof_keys = tuple(proof_keys)
+    try:
+        total = _stat_number(sum(metrics[f'{key}_total'] for key in proof_keys), None, integer=True)
+        valid = _stat_number(sum(metrics[f'{key}_valid'] for key in proof_keys), None, integer=True)
+    except OverflowError:  # A large integer partial sum cannot always be added to a float.
+        return None
+    return (total, valid) if total is not None and valid is not None and valid <= total else None
 
 
 # Pre-compiled regexes for AROI-field detection. Module-level so v2- and
@@ -1288,27 +1308,16 @@ def calculate_aroi_validation_metrics(
             continue
         metrics[f'{stat_key}_total'] = _stat_number(type_stats.get('total'), integer=True)
         metrics[f'{stat_key}_valid'] = _stat_number(type_stats.get('valid'), integer=True)
-        metrics[f'{stat_key}_success_rate'] = _stat_number(type_stats.get('success_rate'), 0.0)
+        metrics[f'{stat_key}_success_rate'] = _stat_percentage(type_stats.get('success_rate'))
 
     # Aggregate v2/v3 totals from the per-proof-type values just extracted.
     # This is what the dashboard's "v2 success rate" / "v3 success rate"
     # tiles read.
-    metrics['v2_total'] = sum(
-        metrics[f'{p.replace("-", "_")}_total'] for p in V2_PROOF_TYPES
-    )
-    metrics['v2_valid'] = sum(
-        metrics[f'{p.replace("-", "_")}_valid'] for p in V2_PROOF_TYPES
-    )
-    metrics['v3_total'] = sum(
-        metrics[f'{p.replace("-", "_")}_total'] for p in V3_PROOF_TYPES
-    )
-    metrics['v3_valid'] = sum(
-        metrics[f'{p.replace("-", "_")}_valid'] for p in V3_PROOF_TYPES
-    )
-    metrics['v2_success_rate'] = _calc_percentage(
-        metrics['v2_valid'], metrics['v2_total'])
-    metrics['v3_success_rate'] = _calc_percentage(
-        metrics['v3_valid'], metrics['v3_total'])
+    for version, proofs in (('v2', V2_PROOF_TYPES), ('v3', V3_PROOF_TYPES)):
+        total, valid = _proof_totals(metrics, (proof.replace('-', '_') for proof in proofs)) or (0, 0)
+        metrics[f'{version}_total'] = total
+        metrics[f'{version}_valid'] = valid
+        metrics[f'{version}_success_rate'] = _calc_percentage(valid, total)
 
     # ciissversion adoption — keep valid upstream counts when present.
     # ciissversion_declared: what relays declared in ContactInfo.
@@ -1469,19 +1478,12 @@ def calculate_aroi_validation_metrics(
     # That made the metric meaningless once any operator had v3 relays.
     # Now it sums ALL four proof types so the rate reflects the whole
     # AROI-attempting population.
-    total_aroi_attempts = sum(
-        metrics.get(f'{pt}_total', 0) for pt in PROOF_TYPE_STAT_KEYS
-    )
-    total_aroi_valid = sum(
-        metrics.get(f'{pt}_valid', 0) for pt in PROOF_TYPE_STAT_KEYS
-    )
-
-    if total_aroi_attempts > 0:
-        metrics['aroi_validation_success_rate'] = (
-            total_aroi_valid / total_aroi_attempts * 100)
+    totals = _proof_totals(metrics, PROOF_TYPE_STAT_KEYS)
+    if totals is not None and totals[0] > 0:
+        metrics['aroi_validation_success_rate'] = _calc_percentage(totals[1], totals[0])
     else:
-        # Use metadata success rate if available
-        metrics['aroi_validation_success_rate'] = _stat_number(metadata.get('success_rate'), 0.0)
+        # No usable aggregate: use a valid metadata rate instead of NaN or a partial sum.
+        metrics['aroi_validation_success_rate'] = _stat_percentage(metadata.get('success_rate'))
 
     # Calculate operator-level metrics (if requested)
     if calculate_operator_metrics:

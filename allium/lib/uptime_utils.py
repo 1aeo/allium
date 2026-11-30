@@ -60,7 +60,7 @@ def onionoo_uptime_window(published, period):
     return start, end, step
 
 
-def _compute_uptime_percentage_and_datapoints(uptime_values, factor=None, padded=0, credit=0.0):
+def _compute_uptime_measurement(uptime_values, factor=None, padded=0, credit=0.0):
     """
     Compute uptime percentage and valid datapoint count in a single pass.
     
@@ -81,12 +81,13 @@ def _compute_uptime_percentage_and_datapoints(uptime_values, factor=None, padded
             relay's last hours before it left the consensus; see block_window).
         
     Returns:
-        tuple: (percentage: float, datapoints: int)
+        tuple: (percentage: float, datapoints: int, status: str)
             - percentage: Average uptime as percentage (0.0-100.0), or 0.0 if invalid
-            - datapoints: Count of valid data points processed
+            - datapoints: Count of valid raw data points, even when metadata is invalid
+            - status: valid, low_uptime, insufficient_data, no_data, or invalid_data
     """
     if not uptime_values:
-        return 0.0, 0
+        return 0.0, 0, 'no_data'
     
     # OPTIMIZATION: Single pass - filter, count, and sum simultaneously
     total = 0
@@ -98,30 +99,43 @@ def _compute_uptime_percentage_and_datapoints(uptime_values, factor=None, padded
             total += v
             count += 1
     
-    # Early exit for insufficient data
-    if count < 30:  # Need at least 30 data points (1 month of daily data)
-        return 0.0, count
-    
     if factor is None:
         factor = DEFAULT_UPTIME_FACTOR
     if isinstance(factor, bool) or not isinstance(factor, (int, float)):
-        return 0.0, count
+        return 0.0, count, 'invalid_data'
     try:
         if not math.isfinite(factor) or factor < 0:
-            return 0.0, count
+            return 0.0, count, 'invalid_data'
     except OverflowError:
-        return 0.0, count
+        return 0.0, count, 'invalid_data'
+    if count == 0:
+        return 0.0, count, 'no_data'
+    if count < 30:  # Need at least 30 data points (1 month of daily data)
+        return 0.0, count, 'insufficient_data'
     # factor * 999.0 is exactly 1.0 for factor 1/999, so those blocks keep
     # their figures bit for bit (UP x% truncates: 57.99999 would show 57%).
-    percentage = (total / (count + padded)) * (100.0 / 999.0) * (factor * 999.0)
-    if credit:
-        percentage += credit * 100.0 / (count + padded)
+    try:
+        percentage = (total / (count + padded)) * (100.0 / 999.0) * (factor * 999.0)
+        if credit:
+            percentage += credit * 100.0 / (count + padded)
+    except (TypeError, OverflowError, ZeroDivisionError):
+        return 0.0, count, 'invalid_data'
     
-    # Exclude essentially offline relays (≤1% uptime)
-    if not math.isfinite(percentage) or percentage <= 1.0 or percentage > 100.0 + 1e-9:
-        return 0.0, count
+    if not math.isfinite(percentage) or percentage < 0 or percentage > 100.0 + 1e-9:
+        return 0.0, count, 'invalid_data'
+    if percentage <= 1.0:  # Measured low uptime is distinct from invalid metadata.
+        return 0.0, count, 'low_uptime'
     
-    return min(percentage, 100.0), count
+    return min(percentage, 100.0), count, 'valid'
+
+
+def _compute_uptime_percentage_and_datapoints(uptime_values, factor=None, padded=0, credit=0.0):
+    """Backward-compatible (percentage, valid raw datapoints) pair.
+
+    Classification callers use _compute_uptime_measurement's separate status;
+    the count must never be repurposed to signal invalid scaling metadata.
+    """
+    return _compute_uptime_measurement(uptime_values, factor, padded, credit)[:2]
 
 
 def _network_null_slots(blocks, start, end, step):
@@ -289,7 +303,7 @@ def block_window(block, period, windows, relay=None, section=None, flag=None):
     return lo, hi, padding, credit
 
 
-def _block_uptime_percentage_and_datapoints(block, period, windows, relay=None, section=None, flag=None):
+def _block_uptime_measurement(block, period, windows, relay=None, section=None, flag=None):
     """
     Uptime percentage and valid datapoint count of one Onionoo history block,
     over Onionoo's current window (see block_window): what Onionoo would
@@ -303,15 +317,20 @@ def _block_uptime_percentage_and_datapoints(block, period, windows, relay=None, 
         relay, section, flag: as block_window
 
     Returns:
-        tuple: (percentage, datapoints) as _compute_uptime_percentage_and_datapoints
+        tuple: (percentage, valid raw datapoints, status) as _compute_uptime_measurement
     """
     where = block_window(block, period, windows, relay, section, flag)
     if where is None:
-        return _compute_uptime_percentage_and_datapoints(block.get('values'), block.get('factor'))
+        return _compute_uptime_measurement(block.get('values'), block.get('factor'))
     lo, hi, padding, credit = where
     values = block['values']
     in_window = values if (lo, hi) == (0, len(values)) else values[lo:hi]
-    return _compute_uptime_percentage_and_datapoints(in_window, block.get('factor'), len(padding), credit)
+    return _compute_uptime_measurement(in_window, block.get('factor'), len(padding), credit)
+
+
+def _block_uptime_percentage_and_datapoints(block, period, windows, relay=None, section=None, flag=None):
+    """Backward-compatible windowed (percentage, valid raw datapoints) pair."""
+    return _block_uptime_measurement(block, period, windows, relay, section, flag)[:2]
 
 
 def index_relays_by_fingerprint(relays):
@@ -391,13 +410,12 @@ def extract_relay_uptime_for_period(operator_relays, uptime_data, time_period, u
             period_data = relay_uptime['uptime'].get(time_period, {})
             if period_data.get('values'):
                 # Single-pass average + valid-datapoint count
-                avg_uptime, data_points = _block_uptime_percentage_and_datapoints(
+                avg_uptime, data_points, status = _block_uptime_measurement(
                     period_data, time_period, windows, relay, relay_uptime['uptime'])
                 # Include relays that HAVE data for the period, even at 0%
                 # uptime (excluding them inflated operator averages); skip
-                # only relays with insufficient data (<30 daily points, the
-                # same validity threshold the percentage computation uses).
-                if data_points >= 30:
+                # invalid measurements and insufficient data (<30 points).
+                if status != 'invalid_data' and data_points >= 30:
                     uptime_values.append(avg_uptime)
                     relay_breakdown[fingerprint] = {
                         'nickname': nickname,
@@ -471,11 +489,13 @@ def calculate_network_uptime_percentiles(uptime_data, time_period='6_months', re
         # OPTIMIZATION: single pass returns both the average and the valid
         # datapoint count, so exclusion reasons are classified without
         # re-filtering the values list a second time.
-        avg_uptime, valid_count = _block_uptime_percentage_and_datapoints(
+        avg_uptime, valid_count, status = _block_uptime_measurement(
             period_data, time_period, windows, (relays_by_fingerprint or {}).get(relay_uptime.get('fingerprint')),
             relay_uptime['uptime'])
         
-        if avg_uptime == 0.0:
+        if status == 'invalid_data':
+            excluded_relays['invalid_data'] += 1
+        elif avg_uptime == 0.0:
             # Could be insufficient data, low uptime, or invalid data
             if valid_count == 0:
                 excluded_relays['invalid_data'] += 1
@@ -739,6 +759,7 @@ def process_all_uptime_data_consolidated(all_relays, uptime_data, include_flag_a
         # Process regular uptime data
         uptime_percentages = {p: 0.0 for p in ONIONOO_HISTORY_PERIODS}
         uptime_datapoints = {p: 0 for p in ONIONOO_HISTORY_PERIODS}
+        invalid_uptime_periods = {}
         uptime_section = uptime_relay.get('uptime', {})
         has_any_uptime = False
         
@@ -746,10 +767,12 @@ def process_all_uptime_data_consolidated(all_relays, uptime_data, include_flag_a
             period_data = uptime_section.get(period, {})
             if period_data.get('values'):
                 # Use optimized single-pass calculation that returns both values
-                uptime_percentage, datapoints = _block_uptime_percentage_and_datapoints(
+                uptime_percentage, datapoints, status = _block_uptime_measurement(
                     period_data, period, windows, relay_obj, uptime_section)
                 uptime_percentages[period] = uptime_percentage
                 uptime_datapoints[period] = datapoints
+                if status == 'invalid_data':
+                    invalid_uptime_periods[period] = status
                 
                 # Collect for network statistics (only relays with valid uptime
                 # that the site keeps: the uptime document also lists relays
@@ -776,10 +799,10 @@ def process_all_uptime_data_consolidated(all_relays, uptime_data, include_flag_a
                 for period, data in periods.items():
                     if period in ONIONOO_HISTORY_PERIODS and data.get('values'):
                         # Use optimized single-pass calculation for flag data
-                        avg_uptime, datapoints = _block_uptime_percentage_and_datapoints(
+                        avg_uptime, datapoints, status = _block_uptime_measurement(
                             data, period, windows, relay_obj, periods, flag)
                         
-                        if avg_uptime > 0.0:
+                        if status != 'invalid_data' and avg_uptime > 0.0:
                             flag_data[flag][period] = {
                                 'uptime': avg_uptime,
                                 'data_points': datapoints,
@@ -800,6 +823,8 @@ def process_all_uptime_data_consolidated(all_relays, uptime_data, include_flag_a
             'flag_data': flag_data,
             'relay_obj': relay_obj  # Store reference for easy access
         }
+        if invalid_uptime_periods:
+            relay_uptime_data[fingerprint]['invalid_uptime_periods'] = invalid_uptime_periods
     
     # Calculate network statistics for outlier detection using centralized function
     network_statistics = {}

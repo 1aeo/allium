@@ -237,6 +237,8 @@ def _calculate_generic_score(operator_relays, data, time_period, metric_type, pr
             breakdown = {}
             
             for relay in operator_relays:
+                if time_period in (relay.get('_invalid_uptime_periods') or {}):
+                    continue
                 percentages = relay.get('uptime_percentages') or {}
                 uptime_pct = percentages.get(time_period, 0.0) or 0.0
                 data_points = (relay.get('_uptime_datapoints') or {}).get(time_period, 0)

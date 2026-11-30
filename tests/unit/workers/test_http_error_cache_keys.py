@@ -56,7 +56,7 @@ class TestHttpErrorCacheKeys(unittest.TestCase):
 
     def test_304_with_cache_returns_cached_and_marks_ready_under_machine_key(self):
         cached = {
-            "relays": [{"nickname": "seeded"}],
+            "relays": [{"nickname": "seeded", "fingerprint": "A" * 40}],
             "relays_published": "2024-01-01 12:00:00",
             "version": "test",
         }

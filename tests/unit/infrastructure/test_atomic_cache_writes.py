@@ -15,33 +15,34 @@ from allium.lib.file_io_utils import CacheManager, atomic_file
 def test_overlapping_writers_publish_complete_documents(monkeypatch, tmp_path):
     manager = CacheManager(str(tmp_path))
     documents = [{'writer': 1, 'values': ['a'] * 200}, {'writer': 2, 'values': ['b']}]
-    replace = Path.replace
+    replace = file_io_utils.DirectoryHandle.replace
     ready = threading.Barrier(2)
 
-    def replace_together(source, destination):
-        ready.wait(timeout=5)
-        return replace(source, destination)
+    def replace_together(directory, source, destination):
+        if file_io_utils._fcntl is not None:  # POSIX permits concurrent shared-lock writers.
+            ready.wait(timeout=5)
+        return replace(directory, source, destination)
 
-    monkeypatch.setattr(Path, 'replace', replace_together)
+    monkeypatch.setattr(file_io_utils.DirectoryHandle, 'replace', replace_together)
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(lambda data: manager.save_cache('shared', data), documents))
 
     assert results == [True, True]
     assert manager.load_cache('shared') in documents
-    assert sorted(path.name for path in tmp_path.iterdir()) == ['shared.json']
+    assert sorted(path.name for path in tmp_path.iterdir()) == [file_io_utils._CACHE_LOCK_NAME, 'shared.json']
 
 
 def test_failed_replace_preserves_cache_and_removes_partial_file(monkeypatch, tmp_path):
     manager = CacheManager(str(tmp_path))
     assert manager.save_cache('shared', {'valid': 'original'})
 
-    def fail_replace(source, destination):
+    def fail_replace(directory, source, destination):
         raise OSError('injected replacement failure')
 
-    monkeypatch.setattr(Path, 'replace', fail_replace)
+    monkeypatch.setattr(file_io_utils.DirectoryHandle, 'replace', fail_replace)
     assert not manager.save_cache('shared', {'valid': 'candidate'})
     assert manager.load_cache('shared') == {'valid': 'original'}
-    assert sorted(path.name for path in tmp_path.iterdir()) == ['shared.json']
+    assert sorted(path.name for path in tmp_path.iterdir()) == [file_io_utils._CACHE_LOCK_NAME, 'shared.json']
 
 
 def test_new_cache_obeys_normal_file_creation_permissions(tmp_path):

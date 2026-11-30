@@ -45,6 +45,15 @@ def test_invalid_onionoo_response_preserves_usable_cache(monkeypatch, response):
     save.assert_not_called()
 
 
+@pytest.mark.parametrize('fingerprint', [None, [], {}, False, 42, '', '   '])
+def test_invalid_relay_identity_cannot_replace_a_good_cache(monkeypatch, fingerprint):
+    response = dict(ONIONOO, relays=[{'fingerprint': fingerprint}])
+    result, _, save = _fetch_with_snapshot(
+        monkeypatch, replace(workers.DETAILS_CONFIG, retry_count=0), response, ONIONOO)
+    assert result == ONIONOO
+    save.assert_not_called()
+
+
 @pytest.mark.parametrize('config,validator,response', [
     (workers.AROI_CONFIG, workers._validate_aroi_response,
      {'metadata': {}, 'statistics': {}, 'results': []}),
