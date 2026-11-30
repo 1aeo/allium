@@ -189,10 +189,13 @@ def _pack_sitemap_urls(
     return groups
 
 
-def _remove_old_shards(output_path):
+def _remove_old_shards(output_path, keep=()):
+    keep = set(keep)
     try:
         with safe_directory(os.path.abspath(output_path), root=os.path.abspath(output_path)) as directory_fd:
             for name in directory_fd.listdir():
+                if name in keep:
+                    continue
                 if not (name.startswith("sitemap-") and name.endswith(".xml") and name[8:-4].isdigit()):
                     continue
                 try:
@@ -246,9 +249,9 @@ def generate_search_discovery(output_dir, base_url):
     if not urls:
         raise ValueError("cannot generate a sitemap without indexable canonical URLs")
 
-    _remove_old_shards(output_path)
     sitemap_path = output_path / "sitemap.xml"
     url_groups = _pack_sitemap_urls(urls)
+    current_shards = []
     if len(url_groups) == 1:
         _write_xml(_urlset(url_groups[0]), sitemap_path, output_path)
         sitemap_count = 1
@@ -259,12 +262,17 @@ def generate_search_discovery(output_dir, base_url):
             sitemap_count += 1
             shard_name = f"sitemap-{sitemap_count}.xml"
             _write_xml(_urlset(shard_urls), output_path / shard_name, output_path)
+            current_shards.append(shard_name)
             entry = ET.SubElement(
                 sitemap_index, f"{{{SITEMAP_NAMESPACE}}}sitemap")
             ET.SubElement(
                 entry, f"{{{SITEMAP_NAMESPACE}}}loc"
             ).text = f"{public_base_url}/{shard_name}"
         _write_xml(sitemap_index, sitemap_path, output_path)
+
+    # The previous index may still reference old shards until its replacement
+    # is published. Prune only after every new shard and the index succeeded.
+    _remove_old_shards(output_path, keep=current_shards)
 
     robots = (
         "User-agent: *\n"

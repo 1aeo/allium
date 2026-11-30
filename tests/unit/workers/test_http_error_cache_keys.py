@@ -131,7 +131,7 @@ class TestHttpErrorCacheKeys(unittest.TestCase):
     def test_http_5xx_logs_and_reraises(self):
         """Non-304 HTTP errors log and re-raise; no cache fallback occurs."""
         cached = {
-            "relays": [{"nickname": "seeded"}],
+            "relays": [{"nickname": "seeded", "fingerprint": "A" * 40}],
             "relays_published": "2024-01-01 12:00:00",
             "version": "test",
         }
@@ -157,7 +157,7 @@ class TestHttpErrorCacheKeys(unittest.TestCase):
     def test_urlerror_logs_and_reraises(self):
         """Non-timeout URLErrors log network-error messages and re-raise."""
         cached = {
-            "relays": [{"nickname": "seeded"}],
+            "relays": [{"nickname": "seeded", "fingerprint": "A" * 40}],
             "relays_published": "2024-01-01 12:00:00",
             "version": "test",
         }

@@ -192,6 +192,65 @@ def test_long_nested_routes_are_sharded_before_byte_limit():
     )
 
 
+@pytest.mark.parametrize('failure', ['sitemap-2.xml', 'sitemap.xml'])
+def test_old_referenced_shards_survive_failed_replacement(tmp_path, monkeypatch, failure):
+    pack = search_discovery._pack_sitemap_urls
+    monkeypatch.setattr(search_discovery, '_pack_sitemap_urls', lambda urls: pack(urls, max_urls=2))
+    for number in range(5):
+        (tmp_path / f'page-{number}.html').write_text(
+            f'<html><head><link rel="canonical" href="https://metrics.example/page-{number}"></head></html>',
+            encoding='utf-8',
+        )
+    generate_search_discovery(tmp_path, 'https://metrics.example')
+    old_index = (tmp_path / 'sitemap.xml').read_bytes()
+    old_last_shard = (tmp_path / 'sitemap-3.xml').read_bytes()
+    for number in (3, 4):
+        (tmp_path / f'page-{number}.html').unlink()
+    write_xml = search_discovery._write_xml
+
+    def fail_publication(root, destination, output_root):
+        if Path(destination).name == failure:
+            raise OSError('disk full')
+        return write_xml(root, destination, output_root)
+
+    monkeypatch.setattr(search_discovery, '_write_xml', fail_publication)
+    with pytest.raises(OSError, match='disk full'):
+        generate_search_discovery(tmp_path, 'https://metrics.example')
+    assert (tmp_path / 'sitemap.xml').read_bytes() == old_index
+    assert (tmp_path / 'sitemap-3.xml').read_bytes() == old_last_shard
+    assert (tmp_path / 'sitemap-2.xml').is_file()
+
+    monkeypatch.setattr(search_discovery, '_write_xml', write_xml)
+    stats = generate_search_discovery(tmp_path, 'https://metrics.example')
+    assert stats['sitemap_count'] == 2
+    assert not (tmp_path / 'sitemap-3.xml').exists()
+    assert sorted(path.name for path in tmp_path.glob('sitemap-*.xml')) == ['sitemap-1.xml', 'sitemap-2.xml']
+
+
+def test_single_sitemap_transition_prunes_shards_only_after_publication(tmp_path, monkeypatch):
+    pack = search_discovery._pack_sitemap_urls
+    monkeypatch.setattr(search_discovery, '_pack_sitemap_urls', lambda urls: pack(urls, max_urls=1))
+    for number in range(2):
+        (tmp_path / f'page-{number}.html').write_text(
+            f'<html><head><link rel="canonical" href="https://metrics.example/page-{number}"></head></html>',
+            encoding='utf-8',
+        )
+    generate_search_discovery(tmp_path, 'https://metrics.example')
+    old_index = (tmp_path / 'sitemap.xml').read_bytes()
+    (tmp_path / 'page-1.html').unlink()
+    write_xml = search_discovery._write_xml
+    def fail_publication(*args):
+        raise OSError('disk full')
+    monkeypatch.setattr(search_discovery, '_write_xml', fail_publication)
+    with pytest.raises(OSError, match='disk full'):
+        generate_search_discovery(tmp_path, 'https://metrics.example')
+    assert (tmp_path / 'sitemap.xml').read_bytes() == old_index
+    assert len(list(tmp_path.glob('sitemap-*.xml'))) == 2
+    monkeypatch.setattr(search_discovery, '_write_xml', write_xml)
+    assert generate_search_discovery(tmp_path, 'https://metrics.example')['sitemap_count'] == 1
+    assert list(tmp_path.glob('sitemap-*.xml')) == []
+
+
 @pytest.mark.parametrize(
     "base_url",
     [

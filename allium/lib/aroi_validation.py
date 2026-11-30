@@ -466,6 +466,10 @@ def _stat_percentage(value):
 def _proof_totals(metrics, proof_keys):
     """Return usable total/valid aggregates, or None when their sums overflow or conflict."""
     proof_keys = tuple(proof_keys)
+    # A contradictory component must not borrow another proof's denominator
+    # to appear consistent once the counts are combined.
+    if any(metrics[f'{key}_valid'] > metrics[f'{key}_total'] for key in proof_keys):
+        return None
     try:
         total = _stat_number(sum(metrics[f'{key}_total'] for key in proof_keys), None, integer=True)
         valid = _stat_number(sum(metrics[f'{key}_valid'] for key in proof_keys), None, integer=True)

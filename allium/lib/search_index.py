@@ -327,6 +327,8 @@ def generate_search_index(
         output_path: Path to write the search-index.json file
         use_parallel: Whether to use parallel processing for large datasets
         validated_aroi_domains: Set of validated AROI domains for operator page redirects
+        output_root: Trusted output root, when supplied. Otherwise the selected
+            parent is resolved once, preserving filesystem symlink/.. semantics.
 
     Returns:
         Dictionary with statistics about the generated index
@@ -456,11 +458,13 @@ def generate_search_index(
     }
 
     # Write minified JSON (atomic write pattern for safety)
-    with atomic_file(os.path.abspath(output_path),
-                     root=os.path.abspath(output_root or os.path.dirname(os.path.abspath(output_path)))) as f:
+    if output_root is None:
+        output_root = os.path.realpath(os.path.dirname(output_path) or os.curdir)
+        output_path = os.path.join(output_root, os.path.basename(output_path))
+    with atomic_file(os.path.abspath(output_path), root=os.path.abspath(output_root)) as f:
         json.dump(index, f, separators=(',', ':'), ensure_ascii=False)
-
-    file_size = os.path.getsize(output_path)
+        f.flush()
+        file_size = os.fstat(f.fileno()).st_size
 
     return {
         'relay_count': len(relay_entries),

@@ -21,6 +21,19 @@ pytestmark = pytest.mark.skipif(
     io._fcntl is None and io._msvcrt is None, reason='cache reclamation needs advisory file locking')
 
 
+def _symlink(path, target):
+    """Keep link tests active unless this account or filesystem cannot create links."""
+    try:
+        path.symlink_to(target)
+    except NotImplementedError:
+        pytest.skip('symlinks are unavailable on this platform')
+    except OSError as error:
+        unsupported = {getattr(errno, name) for name in ('ENOSYS', 'ENOTSUP', 'EOPNOTSUPP') if hasattr(errno, name)}
+        if getattr(error, 'winerror', None) == 1314 or error.errno in unsupported:
+            pytest.skip('symlink creation requires an unavailable capability or privilege')
+        raise
+
+
 def _partial(directory, number, age=None):
     path = directory / f'.onionoo_uptime.json.cache-{number:032x}.tmp'
     path.write_bytes(b'partial cache')
@@ -37,14 +50,16 @@ def _paused_writer(tmp_path):
     cache.mkdir(exist_ok=True)
     ready, release = tmp_path / 'ready', tmp_path / 'release'
     script = '''
-import sys, time
+import os, sys, time
 from pathlib import Path
 from allium.lib import file_io_utils as io
 cache, ready, release = map(Path, sys.argv[1:])
 original = io.DirectoryHandle.replace
 legacy = Path.replace
 def pause(source):
-    ready.write_text(str(source))
+    marker = ready.with_name(ready.name + '.tmp')
+    marker.write_text(str(source))
+    os.replace(marker, ready)
     while not release.exists():
         time.sleep(0.01)
 def publish(directory, source, destination):
@@ -123,7 +138,7 @@ def test_unrelated_legacy_and_linked_files_are_untouched(tmp_path):
     for name in names:
         (cache / name).write_bytes(b'preserved')
     link = cache / f'.linked.json.cache-{3:032x}.tmp'
-    link.symlink_to(outside)
+    _symlink(link, outside)
     hard_link = cache / f'.hardlinked.json.cache-{4:032x}.tmp'
     os.link(outside, hard_link)
     directory = cache / f'.directory.json.cache-{5:032x}.tmp'
@@ -145,7 +160,7 @@ def test_lock_file_cannot_be_a_link_to_an_unrelated_file(tmp_path):
     cache.mkdir()
     outside = tmp_path / 'outside'
     outside.write_bytes(b'preserved')
-    (cache / io._CACHE_LOCK_NAME).symlink_to(outside)
+    _symlink(cache / io._CACHE_LOCK_NAME, outside)
     assert not io.CacheManager(str(cache)).save_cache('fresh', {})
     assert outside.read_bytes() == b'preserved'
     assert not (cache / 'fresh.json').exists()
@@ -242,6 +257,59 @@ def test_read_only_existing_lock_does_not_prevent_cache_updates(tmp_path):
     lock.touch(mode=0o444)
     assert io.CacheManager(str(tmp_path)).save_cache('fresh', {'updated': True})
     assert stat.S_IMODE(lock.stat().st_mode) == 0o444
+
+
+@pytest.mark.skipif(not hasattr(os, 'mkfifo'), reason='requires named pipes')
+def test_fifo_cache_lock_is_rejected_without_blocking(tmp_path):
+    os.mkfifo(tmp_path / io._CACHE_LOCK_NAME)
+    result = subprocess.run([
+        sys.executable, '-c',
+        'import sys; from allium.lib.file_io_utils import CacheManager; '
+        'print(CacheManager(sys.argv[1]).save_cache("fresh", {}) is None)',
+        str(tmp_path),
+    ], cwd=Path(io.__file__).resolve().parents[2], capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.rstrip().endswith('True')
+    assert not (tmp_path / 'fresh.json').exists()
+
+
+@pytest.mark.skipif(io._fcntl is None, reason='simulates Linux NFS flock access requirements')
+@pytest.mark.parametrize('read_only', [False, True])
+def test_nfs_exclusive_lock_access_does_not_prevent_cache_saves(monkeypatch, tmp_path, read_only):
+    fcntl = io._fcntl
+    flock = fcntl.flock
+    original_open = io.DirectoryHandle.open
+    (tmp_path / io._CACHE_LOCK_NAME).touch()
+    orphan = _partial(tmp_path, 9, io._CACHE_TEMP_MAX_AGE + 1)
+
+    def access_check(directory, name, flags, mode=0o666):
+        if read_only and name == io._CACHE_LOCK_NAME and flags & os.O_ACCMODE == os.O_RDWR:
+            raise PermissionError('shared lock file permits reads only')
+        return original_open(directory, name, flags, mode)
+
+    def nfs_flock(descriptor, operation):
+        access = fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_ACCMODE
+        if operation & fcntl.LOCK_EX and access == os.O_RDONLY:
+            raise OSError(errno.EBADF, 'NFS exclusive lock requires write access')
+        return flock(descriptor, operation)
+
+    monkeypatch.setattr(io.DirectoryHandle, 'open', access_check)
+    monkeypatch.setattr(fcntl, 'flock', nfs_flock)
+    manager = io.CacheManager(str(tmp_path))
+    assert manager.save_cache('fresh', {'complete': True})
+    assert manager.load_cache('fresh') == {'complete': True}
+    assert orphan.exists() is read_only
+
+
+@pytest.mark.skipif(io._fcntl is None, reason='requires POSIX lock error injection')
+def test_unexpected_reclamation_lock_error_is_not_suppressed(monkeypatch, tmp_path):
+    def broken_lock(descriptor, operation):
+        raise OSError(errno.EIO, 'unexpected I/O error')
+
+    monkeypatch.setattr(io._fcntl, 'flock', broken_lock)
+    with pytest.raises(OSError) as failed:
+        io.CacheManager(str(tmp_path)).cleanup_stale_temporaries()
+    assert failed.value.errno == errno.EIO
 
 
 @pytest.mark.skipif(io._fcntl is None, reason='exercise CRT protocol with real locks on this POSIX host')

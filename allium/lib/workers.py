@@ -758,6 +758,9 @@ def _fetch_with_cache_fallback(
     
     try:
         cache_age = None if ignore_cache else _cache_manager.get_cache_age(api_name)
+        if cache_age is not None:
+            # A future filesystem mtime must not bypass an explicit zero TTL.
+            cache_age = max(0, cache_age)
     
         # If cache is fresh and valid, optionally return immediately
         if return_fresh_cache and cache_age is not None and cache_age < cache_max_age_seconds and load_cached():

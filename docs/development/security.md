@@ -38,6 +38,12 @@ but cannot provide the same guarantee against concurrent directory replacement.
 On those platforms, only trusted processes should be able to modify the output
 tree during generation.
 
+Atomic publication protects individual file replacements. The generator still
+recreates its owned relay and grouped-page trees as part of a build. Production
+deployment uses a fresh staging directory and publishes only after a successful
+exit and a non-empty index, as shown in the [deployment guide](../user-guide/deployment.md#quick-deploy).
+This keeps a failed build separate from the published site.
+
 ## Running Security Checks
 
 ```bash

@@ -14,6 +14,42 @@ import pytest
 from allium.lib.search_index import PARALLEL_THRESHOLD, generate_search_index
 
 
+def test_implicit_parent_resolves_links_before_parent_traversal(tmp_path):
+    releases = tmp_path / "releases"
+    (releases / "current").mkdir(parents=True)
+    (tmp_path / "selected").symlink_to(releases / "current", target_is_directory=True)
+    output = tmp_path / "selected" / ".." / "index.json"
+    stats = generate_search_index({"relays": [], "sorted": {}}, str(output))
+    assert (releases / "index.json").is_file()
+    assert not (tmp_path / "index.json").exists()
+    assert stats["file_size_bytes"] == (releases / "index.json").stat().st_size
+
+
+def test_resolving_implicit_parent_does_not_follow_final_output_link(tmp_path):
+    actual = tmp_path / "actual"
+    actual.mkdir()
+    outside = tmp_path / "outside"
+    outside.write_text("private", encoding="utf-8")
+    (actual / "index.json").symlink_to(outside)
+    selected = tmp_path / "selected"
+    selected.symlink_to(actual, target_is_directory=True)
+    stats = generate_search_index({"relays": [], "sorted": {}}, str(selected / "index.json"))
+    assert outside.read_text(encoding="utf-8") == "private"
+    assert not (actual / "index.json").is_symlink()
+    assert stats["file_size_bytes"] == (actual / "index.json").stat().st_size
+
+
+def test_explicit_search_root_keeps_descendant_no_follow_protection(tmp_path):
+    root, outside = tmp_path / "out", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (root / "selected").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(OSError):
+        generate_search_index({"relays": [], "sorted": {}}, str(root / "selected" / "index.json"),
+                              output_root=str(root))
+    assert not (outside / "index.json").exists()
+
+
 def _synthetic_relays(count):
     relays = []
     for i in range(count):

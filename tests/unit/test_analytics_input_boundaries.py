@@ -205,6 +205,12 @@ def test_bad_peak_history_factors_do_not_emit_nonfinite_capacity(factor):
     assert _calculate_peak_performance([{'fingerprint': 'FP'}], history, '6_months', 10) == (None, None)
 
 
+@pytest.mark.parametrize('mean', [1, 10])
+def test_finite_peak_inputs_cannot_emit_infinite_derived_metrics(mean):
+    history = {'FP': {'read_history': {'1_year': {'factor': 1e-308, 'values': [1]}}}}
+    assert _calculate_peak_performance([{'fingerprint': 'FP'}], history, '6_months', mean) == (None, None)
+
+
 @pytest.mark.parametrize('stat', ['ciissversion_declared', 'ciissversion_validated', 'v3_failure_categories'])
 @pytest.mark.parametrize('value', [['bad'], {'3': None}, {'3': 'bad'}])
 def test_bad_aroi_count_maps_do_not_escape_into_templates(stat, value):

@@ -12,7 +12,10 @@ import logging
 import os
 import pickle
 import re
+import stat
 import time
+import uuid
+from contextlib import nullcontext
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
 
@@ -110,7 +113,7 @@ def _make_output_directory(path, output_root):
         pass
 
 
-def _write_html(path, rendered, output_root):
+def _write_html(path, rendered, output_root, temporary_tag=''):
     """Write a rendered page with internal .html links in clean-route form.
 
     Rewriting in memory replaces a post-generation pass that re-read and
@@ -128,7 +131,7 @@ def _write_html(path, rendered, output_root):
     html, changed_links = rewrite_internal_links(text)
     os.makedirs(output_root, exist_ok=True)
     with atomic_file(os.path.abspath(path), encoding="utf8", root=os.path.abspath(output_root),
-                     refuse_symlink=True) as f:
+                     refuse_symlink=True, temporary_tag=temporary_tag) as f:
         f.write(html if changed_links else rendered)
 
 
@@ -1832,6 +1835,7 @@ class _RelayPageRenderer:
         from .page_context import StandardTemplateContexts
         self.relay_set = relay_set
         self.output_path = output_path
+        self.temporary_tag = ''
         # Only these relays get a page. Onionoo's family lists also name
         # relays it doesn't list or the downtime filter dropped, and vote
         # files name authorities by V3 key, so links are checked against these.
@@ -1896,9 +1900,15 @@ class _RelayPageRenderer:
         # with the relay's history charts beside it or under charts/relay/FINGERPRINT/
         relay_dir = os.path.join(self.output_path, relay["fingerprint"])
         _make_output_directory(relay_dir, self.relay_set.output_dir)
-        bandwidth_periods, uptime_periods = self.chart_writer.relay(
-            relay, self.chart_writer.folder('relay', relay["fingerprint"], relay_dir)
-        ) if self.chart_writer else ({}, {})
+        if self.chart_writer:
+            from .charts.render import ChartWriter
+            staging = (self.chart_writer.output_staging(self.temporary_tag)
+                       if isinstance(self.chart_writer, ChartWriter) else nullcontext())
+            with staging:
+                bandwidth_periods, uptime_periods = self.chart_writer.relay(
+                    relay, self.chart_writer.folder('relay', relay["fingerprint"], relay_dir))
+        else:
+            bandwidth_periods, uptime_periods = {}, {}
 
         rendered = self.template.render(
             relay=relay, page_ctx=page_ctx, relays=self.relay_set,
@@ -1917,7 +1927,37 @@ class _RelayPageRenderer:
             bandwidth_periods=bandwidth_periods,
             uptime_periods=uptime_periods,
         )
-        _write_html(os.path.join(relay_dir, "index.html"), rendered, self.relay_set.output_dir)
+        _write_html(os.path.join(relay_dir, "index.html"), rendered, self.relay_set.output_dir, self.temporary_tag)
+
+
+def _cleanup_relay_staging(output_path, output_root, relays, temporary_tag):
+    """Remove only this stopped pool's abandoned regular public staging files."""
+    if not temporary_tag:
+        return
+    fingerprints = {relay['fingerprint'] for relay in relays}
+    pattern = re.compile(r'^\..+\.' + re.escape(temporary_tag) + r'[0-9a-f]{32}\.tmp$')
+    try:
+        with safe_directory(os.path.abspath(output_path), root=os.path.abspath(output_root)) as category:
+            with category.scandir() as entries:
+                directories = [entry.name for entry in entries
+                               if entry.name in fingerprints and entry.is_dir(follow_symlinks=False)]
+        for name in directories:
+            path = os.path.join(output_path, name)
+            try:
+                with safe_directory(os.path.abspath(path), root=os.path.abspath(output_root)) as directory:
+                    for filename in directory.listdir():
+                        if not pattern.fullmatch(filename):
+                            continue
+                        try:
+                            metadata = directory.stat(filename)
+                            if stat.S_ISREG(metadata.st_mode):
+                                directory.unlink(filename)
+                        except FileNotFoundError:
+                            pass
+            except FileNotFoundError:
+                pass
+    except FileNotFoundError:
+        pass
 
 
 def write_relay_info(relay_set):
@@ -1931,6 +1971,7 @@ def write_relay_info(relay_set):
 
     relays = [relay for relay in relay_set.json["relays"] if relay["fingerprint"].isalnum()]
     renderer = _RelayPageRenderer(relay_set, output_path, relays)
+    renderer.temporary_tag = 'relay-' + uuid.uuid4().hex + '-'
 
     # Relay pages are the largest page set (~10k); render them in parallel
     # like the other page types.
@@ -1943,8 +1984,14 @@ def write_relay_info(relay_set):
         except Exception as e:
             relay_set.progress_logger.log_without_increment(
                 f"Relay page multiprocessing failed ({e}), falling back to sequential...")
-            # The pool has shut down; the loop below rewrites every page a
-            # dead worker may have left partial.
+            # fork_map has stopped the pool. A unique run tag distinguishes
+            # its abandoned files from another build's still-active staging.
+            _cleanup_relay_staging(output_path, relay_set.output_dir, relays, renderer.temporary_tag)
+            from .charts.render import ChartWriter
+            charts = getattr(renderer, 'chart_writer', None)
+            if isinstance(charts, ChartWriter) and charts.root:
+                _cleanup_relay_staging(os.path.join(charts.root, 'relay'), relay_set.output_dir,
+                                       relays, renderer.temporary_tag)
             relay_set.mp_workers = 0
 
     for relay in relays:

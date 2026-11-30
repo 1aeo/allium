@@ -1,6 +1,7 @@
 """Directory-descriptor operations cannot be redirected through planted ancestors."""
 
 import os
+import errno
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,20 @@ from types import SimpleNamespace
 import pytest
 
 from allium.lib import file_io_utils as io
+
+requires_rooted_fds = pytest.mark.skipif(
+    not io._supports_rooted_fds(), reason='requires the POSIX directory-descriptor backend')
+
+
+def _symlink(link, target, *, directory=False):
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except NotImplementedError as error:
+        pytest.skip(f'symbolic links are unavailable: {error}')
+    except OSError as error:
+        if error.errno in (errno.EACCES, errno.EPERM, errno.ENOSYS, errno.ENOTSUP) or getattr(error, 'winerror', None) in (50, 1314):
+            pytest.skip(f'symbolic links are unavailable: {error}')
+        raise
 
 
 @pytest.fixture
@@ -24,7 +39,7 @@ def _swap_parent(root, outside):
     parent = root / 'relay' / 'FP'
     retired = root / 'relay' / 'retired'
     parent.rename(retired)
-    parent.symlink_to(outside, target_is_directory=True)
+    _symlink(parent, outside, directory=True)
     return retired
 
 
@@ -38,6 +53,7 @@ def test_planted_ancestor_cannot_receive_generated_files(trees):
     assert sorted(p.name for p in outside.iterdir()) == ['index.html']
 
 
+@requires_rooted_fds
 def test_ancestor_swapped_after_target_check_does_not_redirect_write(monkeypatch, trees):
     root, outside = trees
     original_stat = os.stat
@@ -58,6 +74,7 @@ def test_ancestor_swapped_after_target_check_does_not_redirect_write(monkeypatch
     assert sorted(p.name for p in outside.iterdir()) == ['index.html']
 
 
+@requires_rooted_fds
 def test_ancestor_swapped_before_component_open_is_refused(monkeypatch, trees):
     root, outside = trees
     original_open = os.open
@@ -75,6 +92,7 @@ def test_ancestor_swapped_before_component_open_is_refused(monkeypatch, trees):
     assert (outside / 'index.html').read_text() == 'outside sentinel'
 
 
+@requires_rooted_fds
 def test_swap_after_mkdir_cannot_redirect_further_directory_creation(monkeypatch, tmp_path):
     root, outside = tmp_path / 'site', tmp_path / 'outside'
     root.mkdir()
@@ -85,7 +103,7 @@ def test_swap_after_mkdir_cannot_redirect_further_directory_creation(monkeypatch
         result = original_mkdir(path, *args, **kwargs)
         if path == 'contact' and kwargs.get('dir_fd') is not None:
             (root / 'contact').rename(root / 'retired')
-            (root / 'contact').symlink_to(outside, target_is_directory=True)
+            _symlink(root / 'contact', outside, directory=True)
         return result
 
     monkeypatch.setattr(os, 'mkdir', swap_created_directory)
@@ -95,6 +113,7 @@ def test_swap_after_mkdir_cannot_redirect_further_directory_creation(monkeypatch
     assert list(outside.iterdir()) == []
 
 
+@requires_rooted_fds
 def test_publish_and_cleanup_remain_anchored_after_a_parent_swap(trees):
     root, outside = trees
     with io.atomic_file(root / 'relay' / 'FP' / 'index.html', root=root) as handle:
@@ -105,6 +124,7 @@ def test_publish_and_cleanup_remain_anchored_after_a_parent_swap(trees):
     assert (outside / 'index.html').read_text() == 'outside sentinel'
 
 
+@requires_rooted_fds
 def test_failed_write_cleans_its_own_temp_after_ancestor_swap(monkeypatch, trees):
     root, outside = trees
     monkeypatch.setattr(io.uuid, 'uuid4', lambda: SimpleNamespace(hex='owned'))
@@ -133,15 +153,17 @@ def test_relative_output_root_uses_normal_filesystem_paths(monkeypatch, tmp_path
 def test_explicit_selected_root_symlink_is_allowed(tmp_path):
     actual, selected = tmp_path / 'actual', tmp_path / 'selected'
     actual.mkdir()
-    selected.symlink_to(actual, target_is_directory=True)
+    _symlink(selected, actual, directory=True)
     with io.atomic_file(selected / 'relay' / 'FP' / 'index.html', root=selected) as handle:
         handle.write('generated')
     with io.safe_directory(selected, root=selected) as directory:
-        assert os.fstat(directory.fd).st_ino == actual.stat().st_ino
+        if directory.fd is not None:
+            assert os.fstat(directory.fd).st_ino == actual.stat().st_ino
     assert (actual / 'relay' / 'FP' / 'index.html').read_text() == 'generated'
 
 
 @pytest.mark.parametrize('mode, content', [('w', 'café'), ('wb', b'\x00\xff')])
+@pytest.mark.skipif(os.name != 'posix' or not hasattr(os, 'fchmod'), reason='requires POSIX permission semantics')
 def test_rooted_atomic_text_binary_permissions_and_visibility(monkeypatch, tmp_path, mode, content):
     target = tmp_path / 'private'
     target.write_bytes(b'original')
@@ -180,7 +202,7 @@ def test_rooted_destination_symlink_policy_never_writes_through_it(tmp_path, ref
     root = tmp_path / 'site'
     root.mkdir()
     target = root / 'index.html'
-    target.symlink_to(outside)
+    _symlink(target, outside)
     if refuse:
         with pytest.raises(OSError, match='symbolic link'):
             with io.atomic_file(target, root=root, refuse_symlink=True):
@@ -193,6 +215,7 @@ def test_rooted_destination_symlink_policy_never_writes_through_it(tmp_path, ref
     assert outside.read_text() == 'preserved'
 
 
+@requires_rooted_fds
 def test_safe_read_uses_pinned_parent_after_swap(monkeypatch, trees):
     root, outside = trees
     original_open = os.open
@@ -216,8 +239,10 @@ def test_safe_read_refuses_links_and_special_files(tmp_path, kind):
     if kind == 'link':
         original = tmp_path / 'original'
         original.write_bytes(b'secret')
-        source.symlink_to(original)
+        _symlink(source, original)
     elif kind == 'fifo':
+        if not hasattr(os, 'mkfifo'):
+            pytest.skip('FIFOs are unavailable')
         os.mkfifo(source)
     else:
         source.mkdir()
@@ -238,7 +263,7 @@ def test_rooted_paths_cannot_escape_or_replace_the_root(tmp_path):
 
 def test_safe_rmtree_unlinks_child_symlinks_without_visiting_targets(trees):
     root, outside = trees
-    (root / 'relay' / 'FP' / 'linked').symlink_to(outside, target_is_directory=True)
+    _symlink(root / 'relay' / 'FP' / 'linked', outside, directory=True)
     io.safe_rmtree(root / 'relay', root=root)
     assert not (root / 'relay').exists()
     assert (outside / 'index.html').read_text() == 'outside sentinel'
@@ -252,6 +277,7 @@ def test_safe_rmtree_refuses_top_symlink_even_when_missing_ok(trees):
     assert (outside / 'index.html').read_text() == 'outside sentinel'
 
 
+@requires_rooted_fds
 def test_safe_rmtree_child_swap_after_stat_never_deletes_outside(monkeypatch, trees):
     root, outside = trees
     original_stat = os.stat
@@ -273,9 +299,11 @@ def test_safe_rmtree_child_swap_after_stat_never_deletes_outside(monkeypatch, tr
 def test_safe_directory_closes_its_borrowed_descriptor(tmp_path):
     with io.safe_directory(tmp_path, root=tmp_path) as directory:
         descriptor = directory.fd
-        assert stat.S_ISDIR(os.fstat(descriptor).st_mode)
-    with pytest.raises(OSError):
-        os.fstat(descriptor)
+        if descriptor is not None:
+            assert stat.S_ISDIR(os.fstat(descriptor).st_mode)
+    if descriptor is not None:
+        with pytest.raises(OSError):
+            os.fstat(descriptor)
     with pytest.raises(ValueError, match='closed'):
         directory.listdir()
 
@@ -300,7 +328,7 @@ def test_encoding_initialization_failure_closes_file_descriptor_once(monkeypatch
 
     def remember_open(path, flags, *args, **kwargs):
         descriptor = original_open(path, flags, *args, **kwargs)
-        if not flags & os.O_DIRECTORY:
+        if not flags & getattr(os, 'O_DIRECTORY', 0):
             opened.append(descriptor)
         return descriptor
 
@@ -390,7 +418,7 @@ def test_partial_metadata_capabilities_keep_healthy_copy_working(monkeypatch, tm
     if missing == 'utime_fd':
         monkeypatch.setattr(os, 'supports_fd', {fn for fn in os.supports_fd if fn.__name__ != 'utime'})
     else:
-        monkeypatch.delattr(os, 'fchmod')
+        monkeypatch.delattr(os, 'fchmod', raising=False)
     source = tmp_path / 'source'
     source.write_bytes(b'content')
     os.utime(source, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))

@@ -36,6 +36,25 @@ def height(path):
     return int(ET.parse(path).getroot().get("height"))
 
 
+def test_svg_generation_does_not_create_an_unwritable_optional_cache(tmp_path, monkeypatch):
+    from allium.lib.charts import render
+    cache = tmp_path / "read-only-parent" / "cache"
+    real_makedirs = os.makedirs
+
+    def refuse_cache(path, *args, **kwargs):
+        if os.fspath(path) == str(cache):
+            raise PermissionError("optional cache is not writable")
+        return real_makedirs(path, *args, **kwargs)
+
+    monkeypatch.setattr(render.os, "makedirs", refuse_cache)
+    charts = writer([], {}, image_format="svg", cache_dir=str(cache))
+    drawing = Svg(100).finish(40)
+    assert charts._save(str(tmp_path / "out"), "chart", lambda: drawing) == 40
+    charts.sweep()
+    assert (tmp_path / "out" / "chart.svg").is_file()
+    assert not cache.exists()
+
+
 def test_svg_write_replaces_a_link_without_overwriting_its_target(tmp_path):
     outside = tmp_path / "outside.svg"
     outside.write_text("user data", encoding="utf-8")
@@ -148,10 +167,67 @@ def test_png_publication_keeps_hardlink_and_cross_device_mtime(tmp_path, monkeyp
         raise OSError(errno.EXDEV, "different filesystems")
 
     monkeypatch.setattr(render.os, "link", cross_device)
+    # A cross-filesystem destination cannot already be the cache's own inode.
+    output.unlink()
+    output.write_bytes(b"previous copied chart")
     charts._png(drawing, str(output))
     assert output.read_bytes() == b"generated png"
     assert output.stat().st_mtime_ns == cached.stat().st_mtime_ns
     assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_existing_png_cache_hardlink_does_not_leave_a_noop_rename_temporary(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    charts = writer([], {}, cache_dir=str(cache))
+    charts.cache = str(cache)
+    charts.raster = SimpleNamespace(png=lambda *args: b"generated png")
+    drawing = Svg(100).finish(40)
+    output = tmp_path / "chart.png"
+    charts._png(drawing, str(output))
+    before = output.stat()
+    charts._png(drawing, str(output))
+    assert output.stat().st_ino == before.st_ino
+    assert output.stat().st_mtime_ns == before.st_mtime_ns
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+
+@pytest.mark.parametrize('deny_cleanup', [False, True])
+def test_concurrent_cache_link_publication_remains_successful(tmp_path, monkeypatch, caplog, deny_cleanup):
+    from allium.lib.file_io_utils import DirectoryHandle
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    charts = writer([], {}, cache_dir=str(cache))
+    charts.cache = str(cache)
+    charts.raster = SimpleNamespace(png=lambda *args: b"generated png")
+    drawing = Svg(100).finish(40)
+    output = tmp_path / "chart.png"
+    original_replace = DirectoryHandle.replace
+    original_unlink = DirectoryHandle.unlink
+    raced = []
+
+    def another_writer_publishes_first(directory, source, destination):
+        if destination == output.name and not raced:
+            raced.append(True)
+            directory.link_from(directory, source, destination)
+        original_replace(directory, source, destination)
+
+    monkeypatch.setattr(DirectoryHandle, "replace", another_writer_publishes_first)
+    if deny_cleanup:
+        def deny_retained_link_cleanup(directory, name):
+            if raced:
+                raise PermissionError('permissions changed after publication')
+            return original_unlink(directory, name)
+        monkeypatch.setattr(DirectoryHandle, "unlink", deny_retained_link_cleanup)
+    charts._png(drawing, str(output))
+    assert raced
+    assert output.read_bytes() == b"generated png"
+    assert output.stat().st_ino == next(cache.glob("*.png")).stat().st_ino
+    if deny_cleanup:
+        assert len(list(tmp_path.glob(".*.tmp"))) == 1
+        assert 'Published PNG' in caplog.text
+    else:
+        assert list(tmp_path.glob(".*.tmp")) == []
 
 
 @pytest.mark.parametrize("after_publish", ["permission_denied", "reused_name"])

@@ -1,6 +1,8 @@
 """Atomic cache replacement must remain atomic when writers overlap or fail."""
 
 import threading
+import os
+import errno
 import stat
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -123,3 +125,38 @@ def test_atomic_file_name_collision_never_removes_another_writers_file(monkeypat
         with atomic_file(tmp_path / 'output'):
             pytest.fail('exclusive creation must fail')
     assert occupied.read_text() == 'another writer'
+
+
+@pytest.mark.parametrize('rooted', [False, True])
+@pytest.mark.parametrize('name', ['x' * 240, 'é' * 120], ids=['ascii-240-bytes', 'unicode-240-bytes'])
+def test_valid_long_destinations_use_byte_bounded_temporary_names(tmp_path, rooted, name):
+    target = tmp_path / name
+    try:
+        target.write_text('original')
+    except OSError as error:
+        if error.errno == errno.ENAMETOOLONG or getattr(error, 'winerror', None) == 206:
+            pytest.skip('host does not support this destination pathname')
+        raise
+    options = {'root': tmp_path} if rooted else {}
+    with atomic_file(target, **options) as handle:
+        handle.write('replacement')
+        temporaries = [path for path in tmp_path.iterdir() if path != target]
+        assert len(temporaries) == 1
+        try:
+            limit = os.pathconf(tmp_path, 'PC_NAME_MAX')
+        except (AttributeError, OSError, ValueError):
+            limit = 255
+        assert len(os.fsencode(temporaries[0].name)) <= (limit if limit > 0 else 255)
+        assert target.read_text() == 'original'
+    assert target.read_text() == 'replacement'
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_bad_encoding_removes_the_exclusively_created_temporary(tmp_path):
+    target = tmp_path / 'output'
+    target.write_text('preserved')
+    with pytest.raises(LookupError):
+        with atomic_file(target, encoding='not-a-real-codec'):
+            pytest.fail('invalid text encoding must fail before yielding')
+    assert target.read_text() == 'preserved'
+    assert list(tmp_path.iterdir()) == [target]

@@ -117,6 +117,27 @@ def _mapping(value):
     return value if isinstance(value, dict) else {}
 
 
+def _count_ratio(numerator, denominator):
+    """A four-decimal fraction of consistent counts, or the unavailable default.
+
+    Check the relationship before division: contradictory or enormous inputs
+    must not become an impossible ratio or be clamped into perfect health.
+    """
+    if (_as_count(numerator) is None or _as_count(denominator) is None
+            or denominator <= 0 or numerator > denominator):
+        return 0
+    ratio = round(numerator / denominator, 4)
+    return ratio if math.isfinite(ratio) and 0 <= ratio <= 1 else 0
+
+
+def dns_health_ratios(metadata):
+    """Return DNS-success and reachability ratios without changing source counts."""
+    metadata = _mapping(metadata)
+    tested = metadata.get('tested_relays')
+    return (_count_ratio(metadata.get('dns_success'), tested),
+            _count_ratio(tested, metadata.get('consensus_relays')))
+
+
 def normalize_dns_metadata(metadata):
     """Keep valid metadata numbers unchanged; replace unusable aggregate fields with zero.
 
@@ -130,7 +151,7 @@ def normalize_dns_metadata(metadata):
         normalized[key] = value if _as_count(value) is not None else 0
     for key in _META_FLOAT_FIELDS:
         value = metadata.get(key, 0.0)
-        normalized[key] = value if _as_number(value) is not None else 0.0
+        normalized[key] = value if _as_number(value) is not None and value <= 100 else 0.0
     timing = dict(_mapping(metadata.get('timing')))
     totals = dict(_mapping(timing.get('total')))
     for suffix in ('avg', 'p50', 'p95', 'p99', 'min', 'max'):

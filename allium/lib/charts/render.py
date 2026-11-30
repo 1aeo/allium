@@ -9,8 +9,8 @@ import re
 import shutil
 import stat
 import time
-import uuid
-from ..file_io_utils import atomic_file, copy_metadata, safe_directory, safe_read, safe_rmtree
+from contextlib import contextmanager
+from ..file_io_utils import _temporary_name, atomic_file, copy_metadata, safe_directory, safe_read, safe_rmtree
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
@@ -371,11 +371,12 @@ class ChartWriter(object):
         self.scale, self.colors = scale, colors
         self.root = root  # <out>/charts with --chart-layout charts; None writes beside the pages
         self.output_root = getattr(relay_set, "output_dir", None)
+        self.output_temporary_tag = ''
         self.cache_root = self.cache = cache_dir or os.path.join(CACHE_DIR, "charts")
         self.trusted_cache_root = os.path.abspath(cache_dir or CACHE_DIR)
-        if cache_dir:
-            os.makedirs(cache_dir, exist_ok=True)  # explicitly chosen cache root may be a symlink
         if image_format == "png":
+            if cache_dir:
+                os.makedirs(cache_dir, exist_ok=True)  # explicitly chosen cache root may be a symlink
             from . import raster  # cairocffi and numpy (zlib-ng if installed)
             self.raster = raster
             if colors != "full":
@@ -402,6 +403,16 @@ class ChartWriter(object):
         """Start of a period's bandwidth window, None when undated."""
         return self.published - WINDOW[period] if self.published else None
 
+    @contextmanager
+    def output_staging(self, temporary_tag):
+        """Identify public chart temporaries belonging to one recoverable render run."""
+        previous = self.output_temporary_tag
+        self.output_temporary_tag = temporary_tag
+        try:
+            yield
+        finally:
+            self.output_temporary_tag = previous
+
     def folder(self, kind, name, beside):
         """The folder for the charts of relay or contact ``name`` (``kind`` "relay" or "contact"): ``beside``, the
         page's own, or ``<root>/<kind>/<name>`` with --chart-layout charts."""
@@ -425,7 +436,8 @@ class ChartWriter(object):
         with safe_directory(os.path.abspath(directory), root=output_root, create=True):
             pass
         if not self.raster:
-            with atomic_file(os.path.abspath(path), "wb", root=output_root) as handle:
+            with atomic_file(os.path.abspath(path), "wb", root=output_root,
+                             temporary_tag=self.output_temporary_tag) as handle:
                 handle.write(text)
             return svg.height
         try:
@@ -454,9 +466,16 @@ class ChartWriter(object):
         # Publish a complete replacement, retaining the previous page's chart
         # if linking, copying, or replacing fails. Never write through its old
         # hardlink into the cache.
-        temporary = ".%s.%s.tmp" % (os.path.basename(path), uuid.uuid4().hex)
         with safe_directory(os.path.abspath(self.cache), root=cache_root) as cache_fd, \
                 safe_directory(os.path.abspath(os.path.dirname(path)), root=output_root, create=True) as output_fd:
+            try:
+                previous = output_fd.stat(os.path.basename(path))
+                source = cache_fd.stat(os.path.basename(cached))
+                if stat.S_ISREG(previous.st_mode) and stat.S_ISREG(source.st_mode) and os.path.samestat(previous, source):
+                    return  # Replacing identical hardlinks is a no-op and would retain the staged name.
+            except FileNotFoundError:
+                pass
+            temporary = _temporary_name(os.path.basename(path), output_fd, self.output_temporary_tag)
             try:
                 output_fd.link_from(cache_fd, os.path.basename(cached), temporary, follow_symlinks=False)
             except OSError as error:  # e.g. the output is on another filesystem
@@ -465,16 +484,28 @@ class ChartWriter(object):
                     logger.warning("--out is not on the filesystem of %s: copying every PNG chart (~3.6 GB at the "
                                    "defaults) instead of linking it; build next to it to save that", self.cache_root)
                 with safe_read(os.path.abspath(cached), root=cache_root) as source, \
-                        atomic_file(os.path.abspath(path), "wb", root=output_root) as target:
+                        atomic_file(os.path.abspath(path), "wb", root=output_root,
+                                    temporary_tag=self.output_temporary_tag) as target:
                     shutil.copyfileobj(source, target)
                     target.flush()
                     copy_metadata(source, target)
             else:
                 try:
-                    if not stat.S_ISREG(output_fd.stat(temporary, follow_symlinks=False).st_mode):
+                    staged = output_fd.stat(temporary, follow_symlinks=False)
+                    if not stat.S_ISREG(staged.st_mode):
                         raise OSError("chart cache entry changed to a non-regular file")
                     output_fd.replace(temporary, os.path.basename(path))
+                    published_name = temporary
                     temporary = None
+                    try:
+                        # A concurrent identical publication makes rename a no-op.
+                        # Remove only the retained staging inode, never a reused name.
+                        if os.path.samestat(staged, output_fd.stat(published_name)):
+                            output_fd.unlink(published_name)
+                    except FileNotFoundError:
+                        pass  # Normal replacement moved the name away.
+                    except OSError as error:
+                        logger.warning("Published PNG, but could not clean its retained staging link: %s", error)
                 finally:
                     if temporary is not None:
                         try:

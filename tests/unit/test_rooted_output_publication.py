@@ -90,6 +90,7 @@ def test_png_parent_swap_at_hardlink_keeps_publication_anchored(tmp_path, monkey
     outside.mkdir()
     original = directory.with_name("original")
     cache = tmp_path / "cache"
+    cache.mkdir()
     charts = writer([], {}, cache_dir=str(cache))
     charts.output_root = str(root)
     charts.cache = str(cache)

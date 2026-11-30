@@ -44,6 +44,31 @@ _LOCK_UNAVAILABLE_ERRNOS = {errno.ENOSYS, errno.EOPNOTSUPP, errno.ENOLCK,
 _CACHE_TEMP_NAME = re.compile(r'^\..+\.json\.cache-[0-9a-f]{32}\.tmp$')
 
 
+def _temporary_name(name, directory, temporary_tag=''):
+    """Unique basename within the filesystem's byte limit, retaining recovery tags."""
+    limit = 255
+    try:
+        descriptor = getattr(directory, 'fd', None)
+        available = (os.fpathconf(descriptor, 'PC_NAME_MAX') if descriptor is not None
+                     else os.pathconf(getattr(directory, 'path', directory), 'PC_NAME_MAX'))
+        if available > 0:
+            limit = available
+    except (AttributeError, OSError, ValueError):
+        pass
+    token = uuid.uuid4().hex
+    suffix = f'.{temporary_tag}{token}.tmp'
+    candidate = f'.{name}{suffix}'
+    if len(os.fsencode(candidate)) <= limit:
+        return candidate
+    # Keep cache partials recognizable to the lock-aware reaper after shortening.
+    extension = '.json' if temporary_tag == 'cache-' else ''
+    budget = limit - len(os.fsencode('.' + extension + suffix))
+    if budget < 1:
+        raise OSError(errno.ENAMETOOLONG, 'filename limit cannot fit the atomic temporary tag')
+    digest = hashlib.sha256(os.fsencode(name)).hexdigest()[:min(16, budget)]
+    return f'.{digest}{extension}{suffix}'
+
+
 def _rooted_parts(path, root):
     """Normalize ordinary CWD-relative paths lexically, without resolving links."""
     root, path = Path(os.path.abspath(root)), Path(os.path.abspath(path))
@@ -316,7 +341,7 @@ def _atomic_in_directory(parent, name, mode, encoding, refuse_symlink=False, tem
     target_mode = _target_mode(parent, name, refuse_symlink)
     temporary = None
     try:
-        temporary_name = f".{name}.{temporary_tag}{uuid.uuid4().hex}.tmp"
+        temporary_name = _temporary_name(name, parent, temporary_tag)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_CLOEXEC', 0)
         descriptor = parent.open(temporary_name, flags, target_mode if target_mode is not None else 0o666)
         temporary = temporary_name
@@ -341,9 +366,9 @@ def _atomic_in_directory(parent, name, mode, encoding, refuse_symlink=False, tem
 
 
 @contextmanager
-def _rooted_atomic_file(path, mode, encoding, root, refuse_symlink):
+def _rooted_atomic_file(path, mode, encoding, root, refuse_symlink, temporary_tag=''):
     with _safe_parent(path, root, create=True) as (parent, name):
-        with _atomic_in_directory(parent, name, mode, encoding, refuse_symlink) as handle:
+        with _atomic_in_directory(parent, name, mode, encoding, refuse_symlink, temporary_tag) as handle:
             yield handle
 
 
@@ -389,17 +414,26 @@ def _cache_unlock(descriptor):
 def _cache_lock_file(parent):
     """Keep one cache-local lock inode permanently; removing it splits writers' locks.
 
-    POSIX flock needs only read access, so a shared-directory writer need not
-    own the existing lock file. Creation follows the same umask as cache files.
+    Prefer write access for NFS exclusive locks, falling back to POSIX read-only
+    access for shared-cache writers. Creation uses the same umask as cache files.
     """
-    access = os.O_RDONLY if _fcntl is not None else os.O_RDWR
+    nonblocking = getattr(os, 'O_NONBLOCK', 0)
+
+    def open_existing():
+        try:
+            return parent.open(_CACHE_LOCK_NAME, os.O_RDWR | nonblocking)
+        except PermissionError:
+            if _fcntl is None:
+                raise
+            return parent.open(_CACHE_LOCK_NAME, os.O_RDONLY | nonblocking)
+
     try:
-        descriptor = parent.open(_CACHE_LOCK_NAME, access)
+        descriptor = open_existing()
     except FileNotFoundError:
         try:
-            descriptor = parent.open(_CACHE_LOCK_NAME, access | os.O_CREAT | os.O_EXCL, 0o666)
+            descriptor = parent.open(_CACHE_LOCK_NAME, os.O_RDWR | nonblocking | os.O_CREAT | os.O_EXCL, 0o666)
         except FileExistsError:
-            descriptor = parent.open(_CACHE_LOCK_NAME, access)
+            descriptor = open_existing()
     try:
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
@@ -412,8 +446,13 @@ def _cache_lock_file(parent):
 
 def _reclaim_cache_temporaries(parent, descriptor):
     """Remove at most 64 expired cache partials, only while no writer can be active."""
-    if not _cache_lock(descriptor, exclusive=True, blocking=False):
-        return 0
+    try:
+        if not _cache_lock(descriptor, exclusive=True, blocking=False):
+            return 0
+    except OSError as error:
+        if error.errno == errno.EBADF:  # Some NFS backends reject LOCK_EX on a read-only fd.
+            return 0
+        raise
     removed = 0
     cutoff = time.time() - _CACHE_TEMP_MAX_AGE
     try:
@@ -477,12 +516,17 @@ def _child_directory(parent, name):
 def _remove_directory_contents(directory):
     for name in directory.listdir():
         try:
-            mode = directory.stat(name).st_mode
-            if stat.S_ISDIR(mode):
+            metadata = directory.stat(name)
+            junction = (getattr(metadata, 'st_file_attributes', 0)
+                        & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)
+                        and getattr(metadata, 'st_reparse_tag', 0)
+                        == getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', 0xA0000003))
+            if stat.S_ISDIR(metadata.st_mode) and not junction:
                 with _child_directory(directory, name) as child:
                     _remove_directory_contents(child)
                 directory.rmdir(name)
             else:
+                # Windows unlink removes a directory junction itself, as shutil.rmtree does.
                 directory.unlink(name)
         except FileNotFoundError:
             continue  # A vanished child must not skip the rest of this tree.
@@ -502,7 +546,7 @@ def safe_rmtree(path, *, root, missing_ok=False):
 
 
 @contextmanager
-def atomic_file(path, mode="w", encoding="utf-8", *, root=None, refuse_symlink=False):
+def atomic_file(path, mode="w", encoding="utf-8", *, root=None, refuse_symlink=False, temporary_tag=''):
     """Write a text (w) or binary (wb) replacement, publishing only on success.
 
     The parent directory must exist. Each writer exclusively creates its own
@@ -511,11 +555,16 @@ def atomic_file(path, mode="w", encoding="utf-8", *, root=None, refuse_symlink=F
     symlink replaces the link itself and never writes through its target.
     With ``root``, safely create missing descendant parents and pin them for
     every subsequent operation. Paths retain normal filesystem semantics.
+    ``temporary_tag`` identifies a producer's recovery namespace; cache- is
+    reserved for cooperating CacheManager writers holding the cache lock.
     """
     if mode not in ("w", "wb"):
         raise ValueError("atomic_file supports only 'w' and 'wb' modes")
+    if (not isinstance(temporary_tag, str) or temporary_tag == 'cache-'
+            or (temporary_tag and not re.fullmatch(r'[A-Za-z0-9_-]+', temporary_tag))):
+        raise ValueError('invalid or reserved atomic temporary tag')
     if root is not None:
-        with _rooted_atomic_file(path, mode, encoding, root, refuse_symlink) as handle:
+        with _rooted_atomic_file(path, mode, encoding, root, refuse_symlink, temporary_tag) as handle:
             yield handle
         return
     path = Path(path)
@@ -527,13 +576,19 @@ def atomic_file(path, mode="w", encoding="utf-8", *, root=None, refuse_symlink=F
     except FileNotFoundError:
         target_mode = None
     temporary = None
+
+    def exclusive_opener(name, flags):
+        nonlocal temporary
+        descriptor = os.open(name, flags, target_mode if target_mode is not None else 0o666)
+        temporary = Path(name)  # Own it before text-wrapper initialization can fail.
+        return descriptor
+
     try:
         with open(
-            path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp"),
+            path.with_name(_temporary_name(path.name, path.parent, temporary_tag)),
             "x" if mode == "w" else "xb", encoding=encoding if mode == "w" else None,
-            opener=lambda name, flags: os.open(name, flags, target_mode if target_mode is not None else 0o666),
+            opener=exclusive_opener,
         ) as handle:
-            temporary = Path(handle.name)
             if target_mode is not None:
                 temporary.chmod(target_mode)
             yield handle

@@ -13,23 +13,24 @@ from allium.lib import workers
 ONIONOO = {'relays_published': '2026-11-30 00:00:00', 'relays': []}
 
 
-def _fetch_with_snapshot(monkeypatch, config, response, cached=None, **kwargs):
+def _fetch_with_snapshot(monkeypatch, config, response, cached=None, cache_age=60, **kwargs):
     """Provide one HTTP response and a cache without doing network or disk I/O."""
     fetch = Mock(return_value=json.dumps(response).encode())
     save = Mock(return_value=True)
     monkeypatch.setattr(workers, '_fetch_url_with_total_timeout', fetch)
     monkeypatch.setattr(workers, '_save_cache', save)
     monkeypatch.setattr(workers, '_load_cache', Mock(return_value=cached))
-    monkeypatch.setattr(workers._cache_manager, 'get_cache_age', lambda name: 60 if cached is not None else None)
+    monkeypatch.setattr(workers._cache_manager, 'get_cache_age', lambda name: cache_age if cached is not None else None)
     result = workers._fetch_with_cache_fallback('https://example.invalid/data', config, **kwargs)
     return result, fetch, save
 
 
-def test_zero_cache_hours_forces_bandwidth_refresh(monkeypatch):
+@pytest.mark.parametrize('cache_age', [60, -3600])
+def test_zero_cache_hours_forces_bandwidth_refresh(monkeypatch, cache_age):
     config = replace(workers.BANDWIDTH_CONFIG, retry_count=0)
     newer = dict(ONIONOO, relays_published='2026-11-30 01:00:00')
     result, fetch, _ = _fetch_with_snapshot(
-        monkeypatch, config, newer, ONIONOO, cache_hours_override=0, return_fresh_cache=True)
+        monkeypatch, config, newer, ONIONOO, cache_age=cache_age, cache_hours_override=0, return_fresh_cache=True)
     assert result == newer
     assert fetch.call_args.args[1] == config.timeout_stale_cache
 

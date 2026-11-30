@@ -62,6 +62,18 @@ def test_impossible_count_ratio_and_reported_rate_are_not_published():
     assert metrics['aroi_validation_success_rate'] == 73.5
 
 
+@pytest.mark.parametrize('other_proof', ['uri_rsa', 'dns_familyid_ed25519'])
+def test_invalid_component_cannot_borrow_another_proofs_denominator(other_proof):
+    metrics = _metrics({
+        'dns_rsa': {'total': 1, 'valid': 2},
+        other_proof: {'total': 100, 'valid': 0},
+    })
+    assert (metrics['v2_total'], metrics['v2_valid'], metrics['v2_success_rate']) == (0, 0, 0)
+    assert metrics['aroi_validation_success_rate'] == 73.5
+    if other_proof == 'dns_familyid_ed25519':
+        assert (metrics['v3_total'], metrics['v3_valid'], metrics['v3_success_rate']) == (100, 0, 0)
+
+
 def test_finite_counts_keep_types_and_existing_arithmetic():
     metrics = _metrics({'dns_rsa': {'total': 4.0, 'valid': 3, 'success_rate': 75}})
     assert metrics['v2_total'] == 4.0 and type(metrics['v2_total']) is float

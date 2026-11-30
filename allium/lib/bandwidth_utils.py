@@ -172,6 +172,8 @@ def _calculate_peak_performance(operator_relays, bandwidth_map, period, mean_ban
     
     ratio = mean_bandwidth / historical_max
     utilization = ratio * 100
+    if not math.isfinite(ratio) or not math.isfinite(utilization):
+        return None, None
     
     peak_performance = {
         'ratio': ratio,
