@@ -189,7 +189,7 @@ def test_page_pools_fall_back_when_a_worker_dies(tmp_path, monkeypatch, key):
     poisoned_dir = page_writer._sanitize_path_component(list(relay_set.json["sorted"][key])[7])
     died = tmp_path / "worker_died"
     _die_in_worker(monkeypatch, "_write_html",
-                   lambda path, _html: os.path.basename(os.path.dirname(path)) == poisoned_dir, died)
+                   lambda path, _html, _root: os.path.basename(os.path.dirname(path)) == poisoned_dir, died)
 
     page_writer.write_pages_by_key(relay_set, key)
 
