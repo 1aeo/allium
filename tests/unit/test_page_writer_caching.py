@@ -87,13 +87,13 @@ def test_parse_onionoo_timestamp_handles_non_strings():
 
 def test_write_html_rewrites_links_and_normalizes_newlines(tmp_path):
     path = tmp_path / "page.html"
-    page_writer._write_html(str(path), '<a href="../x/index.html">x</a>\r\nline\rend')
+    page_writer._write_html(str(path), '<a href="../x/index.html">x</a>\r\nline\rend', tmp_path)
     assert path.read_bytes() == b'<a href="../x/">x</a>\nline\nend'
 
 
 def test_write_html_keeps_pages_without_rewritable_links_unchanged(tmp_path):
     path = tmp_path / "page.html"
-    page_writer._write_html(str(path), '<a href="https://a.test/x.html">x</a>\r\n')
+    page_writer._write_html(str(path), '<a href="https://a.test/x.html">x</a>\r\n', tmp_path)
     assert path.read_bytes() == b'<a href="https://a.test/x.html">x</a>\r\n'
 
 

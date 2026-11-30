@@ -316,7 +316,8 @@ def generate_search_index(
     relays_data: Dict[str, Any],
     output_path: str,
     use_parallel: bool = True,
-    validated_aroi_domains: Optional[Set[str]] = None
+    validated_aroi_domains: Optional[Set[str]] = None,
+    output_root: Optional[str] = None,
 ) -> Dict[str, int]:
     """
     Generate a compact search index for the Cloudflare Pages Function.
@@ -455,7 +456,8 @@ def generate_search_index(
     }
 
     # Write minified JSON (atomic write pattern for safety)
-    with atomic_file(output_path) as f:
+    with atomic_file(os.path.abspath(output_path),
+                     root=os.path.abspath(output_root or os.path.dirname(os.path.abspath(output_path)))) as f:
         json.dump(index, f, separators=(',', ':'), ensure_ascii=False)
 
     file_size = os.path.getsize(output_path)

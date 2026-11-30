@@ -14,7 +14,6 @@ import pickle
 import re
 import time
 from html.parser import HTMLParser
-from shutil import rmtree
 from urllib.parse import unquote, urlsplit
 
 from jinja2 import Environment, FileSystemLoader, FileSystemBytecodeCache
@@ -58,7 +57,10 @@ from .time_utils import (
 from .search_discovery import MAX_HEAD_CHARS
 from .seo import canonical_url_for_output, clean_href, rewrite_internal_links
 from .worker_pool import fork_map
-from .file_io_utils import sanitize_path_component as _sanitize_path_component
+from .file_io_utils import (
+    atomic_file, safe_directory, safe_read, safe_rmtree,
+    sanitize_path_component as _sanitize_path_component,
+)
 
 ABS_PATH = os.path.dirname(os.path.abspath(__file__))
 
@@ -101,7 +103,14 @@ def pagination_context(base_filename, page_number, total_pages):
     }
 
 
-def _write_html(path, rendered):
+def _make_output_directory(path, output_root):
+    """Create a generated directory without following descendants of the chosen root."""
+    os.makedirs(output_root, exist_ok=True)  # explicitly selected root, not an untrusted descendant
+    with safe_directory(os.path.abspath(path), root=os.path.abspath(output_root), create=True):
+        pass
+
+
+def _write_html(path, rendered, output_root):
     """Write a rendered page with internal .html links in clean-route form.
 
     Rewriting in memory replaces a post-generation pass that re-read and
@@ -117,7 +126,9 @@ def _write_html(path, rendered):
     if "\r" in text:
         text = text.replace("\r\n", "\n").replace("\r", "\n")
     html, changed_links = rewrite_internal_links(text)
-    with open(path, "w", encoding="utf8") as f:
+    os.makedirs(output_root, exist_ok=True)
+    with atomic_file(os.path.abspath(path), encoding="utf8", root=os.path.abspath(output_root),
+                     refuse_symlink=True) as f:
         f.write(html if changed_links else rendered)
 
 
@@ -388,7 +399,7 @@ def _render_page_mp(args):
     
     # Render and write
     rendered = _mp_template.render(relays=_mp_relay_set, **template_args)
-    _write_html(html_path, rendered)
+    _write_html(html_path, rendered, _mp_relay_set.output_dir)
     return True
 
 
@@ -747,8 +758,7 @@ def write_misc(
         template_vars.update(authorities_data)
     
     template_render = template.render(**template_vars)
-    os.makedirs(os.path.dirname(output), exist_ok=True)
-    _write_html(output, template_render)
+    _write_html(output, template_render, relay_set.output_dir)
 
 def probe_authority_latency(relay_set):
     """TCP-probe voting directory authorities; returns the latency status map.
@@ -1177,7 +1187,7 @@ class _VanityHeadParser(HTMLParser):
         self.from_allium = self.from_allium or data.strip() == _ALLIUM_SOURCE_COMMENT
 
 
-def _is_generated_vanity_page(path, dir_name):
+def _is_generated_vanity_page(path, dir_name, output_root):
     """Return True if the page at path is allium's output for vanity folder dir_name.
 
     Two things prove it. The head has the source comment skeleton.html puts
@@ -1188,7 +1198,7 @@ def _is_generated_vanity_page(path, dir_name):
     another name does not pass. Builds before 2026-08 wrote the raw domain
     there, which matches the folder once sanitized.
     """
-    with open(path, encoding="utf-8") as handle:
+    with safe_read(os.path.abspath(path), "r", root=os.path.abspath(output_root)) as handle:
         head = handle.read(MAX_HEAD_CHARS)
     head_end = head.find("</head>")
     if head_end < 0:
@@ -1221,7 +1231,7 @@ def _vanity_dir_name(relay_set, contact_data):
     return None
 
 
-def _cleanup_vanity_sort_files(vanity_dir):
+def _cleanup_vanity_sort_files(vanity_dir, output_root=None):
     """Remove all contact sort variant files from a vanity directory.
 
     Prevents stale pages when sort modes change (e.g. IPv6 relays removed)
@@ -1229,18 +1239,22 @@ def _cleanup_vanity_sort_files(vanity_dir):
     """
     if os.path.islink(vanity_dir):
         raise OSError(f"{vanity_dir} is a symbolic link; refusing to clean or write vanity pages through it")
-    if not os.path.isdir(vanity_dir):
-        return
-    for filename in os.listdir(vanity_dir):
-        if not _is_vanity_page_file(filename):
-            continue
-        filepath = os.path.join(vanity_dir, filename)
-        try:
-            os.remove(filepath)
-        except FileNotFoundError:
-            pass
+    vanity_dir = os.path.abspath(vanity_dir)
+    output_root = os.path.abspath(output_root or os.path.dirname(vanity_dir))
     try:
-        os.rmdir(vanity_dir)
+        with safe_directory(vanity_dir, root=output_root) as directory_fd:
+            for filename in directory_fd.listdir():
+                if not _is_vanity_page_file(filename):
+                    continue
+                try:
+                    directory_fd.unlink(filename)
+                except FileNotFoundError:
+                    pass
+    except FileNotFoundError:
+        return
+    try:
+        with safe_directory(os.path.dirname(vanity_dir), root=output_root) as parent_fd:
+            parent_fd.rmdir(os.path.basename(vanity_dir))
     except OSError:
         pass
 
@@ -1285,14 +1299,17 @@ def _remove_stale_vanity_dirs(relay_set, sorted_values, output_root):
             # follow anything that resolves outside the output root
             if os.path.realpath(entry.path) != os.path.join(real_root, entry.name):
                 continue
-            children = list(os.scandir(entry.path))
-            if not children or not all(
-                    child.is_file(follow_symlinks=False) and _is_vanity_page_file(child.name)
-                    for child in children):
-                continue
-            if not all(_is_generated_vanity_page(child.path, entry.name) for child in children):
-                continue
-            _cleanup_vanity_sort_files(entry.path)
+            with safe_directory(os.path.abspath(entry.path), root=os.path.abspath(output_root)) as directory_fd:
+                with directory_fd.scandir() as child_entries:
+                    children = list(child_entries)
+                if not children or not all(
+                        child.is_file(follow_symlinks=False) and _is_vanity_page_file(child.name)
+                        for child in children):
+                    continue
+                if not all(_is_generated_vanity_page(os.path.join(entry.path, child.name), entry.name, output_root)
+                           for child in children):
+                    continue
+            _cleanup_vanity_sort_files(entry.path, output_root)
         except (OSError, ValueError):  # ValueError: a page that is not UTF-8
             continue
         if not os.path.exists(entry.path):
@@ -1328,10 +1345,10 @@ def _render_contact_variants(template, relay_set, base_template_args, dir_path, 
         safe_domain = _sanitize_path_component(aroi_domain.lower())
         potential_vanity_dir = os.path.join(output_root, safe_domain)
 
-        _cleanup_vanity_sort_files(potential_vanity_dir)
+        _cleanup_vanity_sort_files(potential_vanity_dir, output_root)
         if _vanity_dir_name(relay_set, contact_data):
             vanity_dir = potential_vanity_dir
-            os.makedirs(vanity_dir, exist_ok=True)
+            _make_output_directory(vanity_dir, output_root)
 
     # Determine which sort modes to generate
     relay_count = _contact_relay_count(base_template_args)
@@ -1394,12 +1411,12 @@ def _render_contact_variants(template, relay_set, base_template_args, dir_path, 
 
             rendered = template.render(relays=relay_set, **template_args)
 
-            _write_html(os.path.join(dir_path, filename), rendered)
+            _write_html(os.path.join(dir_path, filename), rendered, output_root)
             files_written += 1
 
             if vanity_dir:
                 _write_html(os.path.join(vanity_dir, filename),
-                            _adjust_vanity_paths(rendered))
+                            _adjust_vanity_paths(rendered), output_root)
 
     return files_written
 
@@ -1428,7 +1445,7 @@ def _write_contact_pages_sequential(relay_set, sorted_values, template, output_p
         contact_data = relay_set.json["sorted"]["contact"][v]
         v_safe = _sanitize_path_component(v)
         dir_path = os.path.join(output_path, v_safe)
-        os.makedirs(dir_path, exist_ok=True)
+        _make_output_directory(dir_path, relay_set.output_dir)
 
         base_template_args = build_template_args(
             relay_set, "contact", v, contact_data, the_prefixed, validated_aroi_domains
@@ -1462,7 +1479,7 @@ def _write_contact_pages_parallel(relay_set, sorted_values, template, output_pat
     for v in sorted_values:
         v_safe = _sanitize_path_component(v)
         dir_path = os.path.join(output_path, v_safe)
-        os.makedirs(dir_path, exist_ok=True)
+        _make_output_directory(dir_path, relay_set.output_dir)
         page_args.append((dir_path, v))
 
     try:
@@ -1482,17 +1499,16 @@ def _write_contact_pages_parallel(relay_set, sorted_values, template, output_pat
     except Exception as e:
         relay_set.progress_logger.log_without_increment(f"Contact multiprocessing failed ({e}), falling back to sequential...")
         relay_set.mp_workers = 0
-        _clear_partial_output(output_path)
+        _clear_partial_output(output_path, relay_set.output_dir)
         _write_contact_pages_sequential(relay_set, sorted_values, template, output_path, the_prefixed, start_time)
 
 
-def _clear_partial_output(output_path):
+def _clear_partial_output(output_path, output_root):
     """Clear a stopped worker pool's partial pages, retrying lingering handles."""
     for retry in range(3):
         try:
-            if os.path.exists(output_path):
-                rmtree(output_path)
-            os.makedirs(output_path)
+            safe_rmtree(os.path.abspath(output_path), root=os.path.abspath(output_root), missing_ok=True)
+            _make_output_directory(output_path, output_root)
             break
         except OSError:
             if retry < 2:
@@ -1516,9 +1532,8 @@ def write_pages_by_key(relay_set, k):
         "Philippines", "Seychelles", "Sudan", "Ukraine",
     ]
 
-    if os.path.exists(output_path):
-        rmtree(output_path)
-    os.makedirs(output_path)
+    safe_rmtree(os.path.abspath(output_path), root=os.path.abspath(relay_set.output_dir), missing_ok=True)
+    _make_output_directory(output_path, relay_set.output_dir)
 
     sorted_values = sorted(relay_set.json["sorted"][k].keys()) if k == "first_seen" else list(relay_set.json["sorted"][k].keys())
     
@@ -1551,7 +1566,7 @@ def write_pages_by_key(relay_set, k):
         # Sanitize for filesystem paths only (raw v used for data lookup above)
         v_safe = _sanitize_path_component(v)
         dir_path = os.path.join(output_path, v_safe.lower() if k == "flag" else v_safe)
-        os.makedirs(dir_path, exist_ok=True)
+        _make_output_directory(dir_path, relay_set.output_dir)
 
         relay_count = len(i.get("relays", []))
         total_pages = pagination_page_count(relay_count)
@@ -1572,7 +1587,7 @@ def write_pages_by_key(relay_set, k):
 
             # Time the file I/O
             io_start = time.time()
-            _write_html(os.path.join(dir_path, output_filename), rendered)
+            _write_html(os.path.join(dir_path, output_filename), rendered, relay_set.output_dir)
             io_time += time.time() - io_start
             rendered_file_count += 1
 
@@ -1776,7 +1791,7 @@ def write_pages_parallel(relay_set, k, sorted_values, template, output_path, the
         # Sanitize for filesystem paths only (raw v used for data lookup by workers)
         v_safe = _sanitize_path_component(v)
         dir_path = os.path.join(output_path, v_safe.lower() if k == "flag" else v_safe)
-        os.makedirs(dir_path, exist_ok=True)
+        _make_output_directory(dir_path, relay_set.output_dir)
         relay_count = len(relay_set.json["sorted"][k][v].get("relays", []))
         total_pages = pagination_page_count(relay_count)
         for page_number in range(1, total_pages + 1):
@@ -1807,7 +1822,7 @@ def write_pages_parallel(relay_set, k, sorted_values, template, output_path, the
         relay_set.progress_logger.log_without_increment(f"Multiprocessing failed ({e}), falling back to sequential...")
         relay_set.mp_workers = 0
         
-        _clear_partial_output(output_path)
+        _clear_partial_output(output_path, relay_set.output_dir)
         write_pages_by_key(relay_set, k)
 
 class _RelayPageRenderer:
@@ -1880,7 +1895,7 @@ class _RelayPageRenderer:
         # Create directory structure: relay/FINGERPRINT/index.html (depth 2),
         # with the relay's history charts beside it or under charts/relay/FINGERPRINT/
         relay_dir = os.path.join(self.output_path, relay["fingerprint"])
-        os.makedirs(relay_dir, exist_ok=True)
+        _make_output_directory(relay_dir, self.relay_set.output_dir)
         bandwidth_periods, uptime_periods = self.chart_writer.relay(
             relay, self.chart_writer.folder('relay', relay["fingerprint"], relay_dir)
         ) if self.chart_writer else ({}, {})
@@ -1902,7 +1917,7 @@ class _RelayPageRenderer:
             bandwidth_periods=bandwidth_periods,
             uptime_periods=uptime_periods,
         )
-        _write_html(os.path.join(relay_dir, "index.html"), rendered)
+        _write_html(os.path.join(relay_dir, "index.html"), rendered, self.relay_set.output_dir)
 
 
 def write_relay_info(relay_set):
@@ -1911,9 +1926,8 @@ def write_relay_info(relay_set):
     """
     output_path = os.path.join(relay_set.output_dir, "relay")
 
-    if os.path.exists(output_path):
-        rmtree(output_path)
-    os.makedirs(output_path)
+    safe_rmtree(os.path.abspath(output_path), root=os.path.abspath(relay_set.output_dir), missing_ok=True)
+    _make_output_directory(output_path, relay_set.output_dir)
 
     relays = [relay for relay in relay_set.json["relays"] if relay["fingerprint"].isalnum()]
     renderer = _RelayPageRenderer(relay_set, output_path, relays)

@@ -279,7 +279,7 @@ def test_a_failed_png_conversion_is_reported_not_silent(tmp_path, caplog):
     out, cache = tmp_path / "out", tmp_path / "cache"
     out.mkdir()
     cache.mkdir()
-    charts = writer([relay("A")], {"A": history([100] * 30)})
+    charts = writer([relay("A")], {"A": history([100] * 30)}, cache_dir=str(cache))
     charts.ext, charts.cache = "png", str(cache)
     charts.raster = SimpleNamespace(png=lambda *args: 1 / 0)  # e.g. a broken cairo on the build host
     assert charts.relay(relay("A"), str(out)) == ({}, {})

@@ -71,6 +71,25 @@ def test_explicit_symlinked_root_can_be_inventoried(tmp_path):
     assert set(comparator.get_files(link)) == {'index.html'}
 
 
+def test_parent_swapped_after_inventory_cannot_expose_outside_content(tmp_path, capsys):
+    root = tmp_path / 'site'
+    (root / 'relay').mkdir(parents=True)
+    inside = root / 'relay' / 'index.html'
+    inside.write_text('generated', encoding='utf-8')
+    inventory = comparator.get_files(root)
+    (root / 'relay').rename(root / 'original-relay')
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    (outside / 'index.html').write_text('private outside content', encoding='utf-8')
+    (root / 'relay').symlink_to(outside, target_is_directory=True)
+
+    assert comparator.classify_file(('relay/index.html', inside, inside, root, root))[0] == 'error'
+    comparator.show_diffs(['relay/index.html'], inventory, inventory, 20, root, root)
+    report = capsys.readouterr().out
+    assert 'ERROR' in report
+    assert 'private outside content' not in report
+
+
 def test_regular_file_symlink_is_rejected_during_inventory(tmp_path):
     target = tmp_path / 'outside.html'
     target.write_text('outside content', encoding='utf-8')

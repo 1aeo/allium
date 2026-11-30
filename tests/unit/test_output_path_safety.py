@@ -88,7 +88,7 @@ def test_html_writer_refuses_a_destination_file_symlink(tmp_path):
     output = tmp_path / "index.html"
     output.symlink_to(outside)
     with pytest.raises(OSError, match="symbolic link"):
-        _write_html(output, "generated")
+        _write_html(output, "generated", tmp_path)
     assert outside.read_text(encoding="utf-8") == "user data"
 
 

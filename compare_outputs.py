@@ -30,6 +30,8 @@ import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 
+from allium.lib.file_io_utils import safe_read
+
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -110,14 +112,15 @@ def classify_file(args):
         (category, rel_path) where category is one of:
         'identical', 'timestamp_only', 'content_diff', 'error'
     """
-    rel_path, baseline_path, after_path = args
+    rel_path, baseline_path, after_path = args[:3]
+    baseline_root, after_root = args[3:] if len(args) == 5 else (None, None)
     ext = os.path.splitext(rel_path)[1].lower()
 
     # Compare bytes first, including images and undecodable assets. Equal sizes
     # alone cannot establish that chart pixels or other binary content match.
     try:
-        baseline_bytes = _read_bytes(baseline_path)
-        after_bytes = _read_bytes(after_path)
+        baseline_bytes = _read_bytes(baseline_path, baseline_root)
+        after_bytes = _read_bytes(after_path, after_root)
     except OSError:
         return ('error', rel_path)
 
@@ -182,8 +185,12 @@ def get_files(directory):
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _read_bytes(path):
+def _read_bytes(path, root=None):
     """Read regular files only; symlinks and FIFOs must not escape or block a worker."""
+    if root is not None:
+        with safe_read(path, root=root) as handle:
+            return handle.read()
+
     def opener(name, flags):
         nofollow = getattr(os, 'O_NOFOLLOW', 0)
         before = None if nofollow else os.lstat(name)
@@ -210,9 +217,9 @@ def _read_bytes(path):
         return handle.read()
 
 
-def _read_text(path):
+def _read_text(path, root=None):
     """Read UTF-8 lines without discarding their original newline separators."""
-    return _read_bytes(path).decode('utf-8').splitlines(keepends=True)
+    return _read_bytes(path, root).decode('utf-8').splitlines(keepends=True)
 
 
 def _normalize_lines(lines):
@@ -237,7 +244,7 @@ def _line_ending(line):
 # Diff display
 # ---------------------------------------------------------------------------
 
-def show_diffs(diff_files, baseline_files, after_files, max_lines):
+def show_diffs(diff_files, baseline_files, after_files, max_lines, baseline_root=None, after_root=None):
     """Show normalized unified diffs for files with real content changes."""
     print("=" * 60)
     print("CONTENT DIFFS (normalized — timestamps replaced with [VOLATILE])")
@@ -256,8 +263,8 @@ def show_diffs(diff_files, baseline_files, after_files, max_lines):
             continue
 
         try:
-            baseline_lines = _read_text(bp)
-            after_lines = _read_text(ap)
+            baseline_lines = _read_text(bp, baseline_root)
+            after_lines = _read_text(ap, after_root)
         except UnicodeDecodeError:
             print("Non-UTF-8 content differs; no text diff displayed.")
             continue
@@ -367,6 +374,7 @@ def print_report(args, results, only_baseline, only_after, common,
         show_diffs(
             results['content_diff'][:args.max_diffs],
             baseline_files, after_files, args.diff_lines,
+            args.baseline, args.after,
         )
 
     # Timing
@@ -463,7 +471,7 @@ def main():
 
     # Phase 2: Parallel classify — distribute file pairs across workers
     work_items = (
-        (fp, baseline_files[fp], after_files[fp])
+        (fp, baseline_files[fp], after_files[fp], args.baseline, args.after)
         for fp in common
     )
 

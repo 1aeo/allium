@@ -7,9 +7,10 @@ import marshal
 import os
 import re
 import shutil
+import stat
 import time
 import uuid
-from ..file_io_utils import atomic_file
+from ..file_io_utils import atomic_file, copy_metadata, safe_directory, safe_read, safe_rmtree
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
@@ -61,18 +62,20 @@ def clear_chart_tree(output_dir):
         if not os.path.lexists(path):
             continue
         _refuse_symlink(path)  # rmtree would follow a linked directory out of the output tree
-        shutil.rmtree(path)
+        safe_rmtree(os.path.abspath(path), root=os.path.abspath(output_dir))
     try:
-        os.rmdir(root)
+        with safe_directory(os.path.abspath(output_dir), root=os.path.abspath(output_dir)) as directory_fd:
+            directory_fd.rmdir(CHARTS_DIR)
     except OSError:  # missing, or holds something allium did not write
         pass
     for beside_name in ("network", "pressure"):
         beside = os.path.join(output_dir, beside_name)
         _refuse_symlink(beside)
         if os.path.isdir(beside):
-            shutil.rmtree(beside)
+            safe_rmtree(os.path.abspath(beside), root=os.path.abspath(output_dir))
         elif os.path.isfile(beside):  # a stray file would make the chart directory unwritable
-            os.remove(beside)
+            with safe_directory(os.path.abspath(output_dir), root=os.path.abspath(output_dir)) as directory_fd:
+                directory_fd.unlink(beside_name)
 
 
 def _header(svg, identity, title, subtitle, y=10):
@@ -367,7 +370,11 @@ class ChartWriter(object):
         self.ext, self.raster, self.started = image_format, None, time.time()
         self.scale, self.colors = scale, colors
         self.root = root  # <out>/charts with --chart-layout charts; None writes beside the pages
+        self.output_root = getattr(relay_set, "output_dir", None)
         self.cache_root = self.cache = cache_dir or os.path.join(CACHE_DIR, "charts")
+        self.trusted_cache_root = os.path.abspath(cache_dir or CACHE_DIR)
+        if cache_dir:
+            os.makedirs(cache_dir, exist_ok=True)  # explicitly chosen cache root may be a symlink
         if image_format == "png":
             from . import raster  # cairocffi and numpy (zlib-ng if installed)
             self.raster = raster
@@ -379,7 +386,8 @@ class ChartWriter(object):
             # under each other (sweep() still drops the charts this build did not use).
             self.cache = os.path.join(self.cache_root, hashlib.blake2b(raster.VERSION, digest_size=8).hexdigest())
             _refuse_symlink(self.cache)
-            os.makedirs(self.cache, exist_ok=True)
+            with safe_directory(os.path.abspath(self.cache), root=self.trusted_cache_root, create=True):
+                pass
             self._drop_versions(keep=self.cache)
         self.relays = relay_set.json["relays"]
         self.uptime, self.bandwidth = history_maps(relay_set)
@@ -411,9 +419,13 @@ class ChartWriter(object):
             return 0
         if not svg:
             return 0
-        os.makedirs(directory, exist_ok=True)  # a charts/ folder only for a relay or operator with a chart
+        output_root = os.path.abspath(self.output_root or self.root or directory)
+        if self.output_root is None:
+            os.makedirs(output_root, exist_ok=True)  # standalone callers choose their own root
+        with safe_directory(os.path.abspath(directory), root=output_root, create=True):
+            pass
         if not self.raster:
-            with atomic_file(path, "wb") as handle:
+            with atomic_file(os.path.abspath(path), "wb", root=output_root) as handle:
                 handle.write(text)
             return svg.height
         try:
@@ -427,55 +439,76 @@ class ChartWriter(object):
         # Keyed on what cairo replays, by value (marshal format 2 has no identity-based references).
         drawing = marshal.dumps((self.scale, self.colors, svg.width, svg.height, svg.ops), 2)
         cached = os.path.join(self.cache, hashlib.blake2b(drawing, digest_size=16).hexdigest() + ".png")
+        cache_root = getattr(self, "trusted_cache_root", os.path.abspath(self.cache_root))
+        output_root = os.path.abspath(self.output_root or self.root or os.path.dirname(path))
         _refuse_symlink(cached)
         try:  # a hit: mark it used for sweep() in the access time, keep the modification time
-            os.utime(cached, ns=(time.time_ns(), os.stat(cached).st_mtime_ns))
+            with safe_read(os.path.abspath(cached), root=cache_root) as handle:
+                with safe_directory(os.path.abspath(self.cache), root=cache_root) as directory:
+                    directory.utime(os.path.basename(cached),
+                                    ns=(time.time_ns(), os.fstat(handle.fileno()).st_mtime_ns), follow_symlinks=False)
         except FileNotFoundError:
             data = self.raster.png(svg, self.scale, self.colors)
-            with atomic_file(cached, "wb") as handle:
+            with atomic_file(os.path.abspath(cached), "wb", root=cache_root) as handle:
                 handle.write(data)
         # Publish a complete replacement, retaining the previous page's chart
         # if linking, copying, or replacing fails. Never write through its old
         # hardlink into the cache.
-        temporary = os.path.join(os.path.dirname(path), ".%s.%s.tmp" % (os.path.basename(path), uuid.uuid4().hex))
-        try:
-            os.link(cached, temporary)
-        except OSError as error:  # e.g. the output is on another filesystem
-            if error.errno == errno.EXDEV and not ChartWriter._copy_warned:
-                ChartWriter._copy_warned = True
-                logger.warning("--out is not on the filesystem of %s: copying every PNG chart (~3.6 GB at the "
-                               "defaults) instead of linking it; build next to it to save that", self.cache_root)
-            with open(cached, "rb") as source, atomic_file(path, "wb") as target:
-                shutil.copyfileobj(source, target)
-                target.flush()
-                shutil.copystat(cached, target.name)
-        else:
+        temporary = ".%s.%s.tmp" % (os.path.basename(path), uuid.uuid4().hex)
+        with safe_directory(os.path.abspath(self.cache), root=cache_root) as cache_fd, \
+                safe_directory(os.path.abspath(os.path.dirname(path)), root=output_root, create=True) as output_fd:
             try:
-                os.replace(temporary, path)
-            finally:
+                output_fd.link_from(cache_fd, os.path.basename(cached), temporary, follow_symlinks=False)
+            except OSError as error:  # e.g. the output is on another filesystem
+                if error.errno == errno.EXDEV and not ChartWriter._copy_warned:
+                    ChartWriter._copy_warned = True
+                    logger.warning("--out is not on the filesystem of %s: copying every PNG chart (~3.6 GB at the "
+                                   "defaults) instead of linking it; build next to it to save that", self.cache_root)
+                with safe_read(os.path.abspath(cached), root=cache_root) as source, \
+                        atomic_file(os.path.abspath(path), "wb", root=output_root) as target:
+                    shutil.copyfileobj(source, target)
+                    target.flush()
+                    copy_metadata(source, target)
+            else:
                 try:
-                    os.unlink(temporary)
-                except FileNotFoundError:
-                    pass
+                    if not stat.S_ISREG(output_fd.stat(temporary, follow_symlinks=False).st_mode):
+                        raise OSError("chart cache entry changed to a non-regular file")
+                    output_fd.replace(temporary, os.path.basename(path))
+                finally:
+                    try:
+                        output_fd.unlink(temporary)
+                    except FileNotFoundError:
+                        pass
 
     def _drop_versions(self, keep=None):
         """Delete the cache's drawing-version folders but ``keep``; nothing else under ``cache_root``."""
-        if os.path.isdir(self.cache_root):
-            for entry in os.scandir(self.cache_root):
-                if entry.is_dir() and entry.path != keep and re.fullmatch("[0-9a-f]{16}", entry.name):
-                    shutil.rmtree(entry.path, ignore_errors=True)
+        try:
+            with safe_directory(os.path.abspath(self.cache_root), root=self.trusted_cache_root) as directory_fd:
+                with directory_fd.scandir() as entries:
+                    for entry in entries:
+                        path = os.path.join(self.cache_root, entry.name)
+                        if (entry.is_dir(follow_symlinks=False) and path != keep
+                                and re.fullmatch("[0-9a-f]{16}", entry.name)):
+                            try:
+                                safe_rmtree(os.path.abspath(path), root=self.trusted_cache_root)
+                            except OSError:
+                                pass
+        except FileNotFoundError:
+            pass
 
     def sweep(self):
         """Delete cached PNGs no chart of this build used (call once every page is written)."""
         if not self.raster:
             self._drop_versions()
             return
-        for entry in os.scandir(self.cache):
-            try:  # another build sharing the cache may remove or rename files meanwhile
-                if entry.stat().st_atime < self.started - 60:
-                    os.remove(entry.path)
-            except FileNotFoundError:
-                pass
+        with safe_directory(os.path.abspath(self.cache), root=self.trusted_cache_root) as directory_fd:
+            with directory_fd.scandir() as entries:
+                for entry in entries:
+                    try:  # another build sharing the cache may remove or rename files meanwhile
+                        if entry.stat(follow_symlinks=False).st_atime < self.started - 60:
+                            directory_fd.unlink(entry.name)
+                    except FileNotFoundError:
+                        pass
 
     def relay(self, relay, directory):
         """Write ``bandwidth-<period>`` and ``uptime-<period>`` charts; return their ``{period: height}`` maps

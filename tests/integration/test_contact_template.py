@@ -1227,7 +1227,8 @@ class TestContactMultiprocessingRegression(unittest.TestCase):
 
         def scandir(path="."):
             """Deny denied_path, list everything else."""
-            if path == denied_path:
+            if path == denied_path or (
+                    isinstance(path, int) and os.fstat(path).st_ino == os.stat(denied_path).st_ino):
                 raise PermissionError(13, "Permission denied", path)
             return real_scandir(path)
         return scandir

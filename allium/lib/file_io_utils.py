@@ -26,18 +26,365 @@ from .error_handlers import handle_file_io_errors, handle_json_errors
 _WRITE_SLICE_CHARS = 1 << 24
 
 
+def _rooted_parts(path, root):
+    """Normalize ordinary CWD-relative paths lexically, without resolving links."""
+    root, path = Path(os.path.abspath(root)), Path(os.path.abspath(path))
+    try:
+        return root, path.relative_to(root).parts
+    except ValueError:
+        raise ValueError(f"{path} is outside the trusted root {root}") from None
+
+
+def _supports_rooted_fds():
+    """Whether this OS supplies the complete descriptor backend."""
+    names = {function.__name__ for function in os.supports_dir_fd}
+    return ({'open', 'mkdir', 'stat', 'unlink', 'rmdir', 'rename', 'link', 'utime'} <= names
+            and {'listdir', 'scandir'} <= {function.__name__ for function in os.supports_fd}
+            and all(hasattr(os, name) for name in ('O_DIRECTORY', 'O_NOFOLLOW', 'O_NONBLOCK', 'fchmod')))
+
+
+def _directory_flags():
+    return os.O_RDONLY | os.O_DIRECTORY | getattr(os, 'O_CLOEXEC', 0)
+
+
+def _checked_directory(path, root, create=False):
+    """Static no-link checks for platforms without directory-fd operations.
+
+    This fallback preserves portable builds and rejects existing descendant
+    links/junctions. It cannot provide POSIX's concurrent ancestor-swap guarantee.
+    """
+    root, parts = _rooted_parts(path, root)
+    if not root.exists():
+        raise FileNotFoundError(str(root))
+    if not root.is_dir():
+        raise NotADirectoryError(str(root))
+    current, expected = root, Path(os.path.realpath(root))
+    for part in parts:
+        current, expected = current / part, expected / part
+        for after_creation in (False, True):
+            if (current.is_symlink()
+                    or os.path.normcase(os.path.realpath(current)) != os.path.normcase(str(expected))):
+                raise OSError(f"{current} is a symbolic link or junction; refusing to traverse it")
+            if after_creation or not create:
+                break
+            try:
+                current.mkdir()
+            except FileExistsError:
+                pass
+        if not current.exists():
+            raise FileNotFoundError(str(current))
+        if not current.is_dir():
+            raise NotADirectoryError(str(current))
+    return current
+
+
+def _leaf_name(name):
+    name = os.fspath(name)
+    if not isinstance(name, str) or name in ('', '.', '..') or Path(name).parts != (name,):
+        raise ValueError("directory operations require a single filename")
+    return name
+
+
+class DirectoryHandle:
+    """Borrowed rooted directory: fd-backed on POSIX, checked paths otherwise.
+
+    Use these methods, never reconstruct paths for subsequent I/O. Only the
+    POSIX fd backend resists concurrent ancestor swaps. The fd is None on the
+    portable backend; path is for diagnostics, not unchecked filesystem use.
+    """
+
+    def __init__(self, root, path, descriptor=None):
+        self.root, self.path, self.fd = root, path, descriptor
+        self.closed = False
+
+    def _ensure_open(self):
+        if self.closed:
+            raise ValueError("rooted directory context is closed")
+
+    def _operand(self, name):
+        self._ensure_open()
+        name = _leaf_name(name)
+        if self.fd is not None:
+            return name, {'dir_fd': self.fd}
+        return _checked_directory(self.path, self.root) / name, {}
+
+    def listdir(self):
+        self._ensure_open()
+        return os.listdir(self.fd if self.fd is not None else _checked_directory(self.path, self.root))
+
+    def scandir(self):
+        self._ensure_open()
+        return os.scandir(self.fd if self.fd is not None else _checked_directory(self.path, self.root))
+
+    def stat(self, name, *, follow_symlinks=False):
+        operand, options = self._operand(name)
+        return os.stat(operand, follow_symlinks=follow_symlinks, **options)
+
+    def open(self, name, flags, mode=0o666):
+        operand, options = self._operand(name)
+        if self.fd is None and os.path.islink(operand):
+            raise OSError(f"{operand} is a symbolic link; refusing to open it")
+        return os.open(operand, flags | getattr(os, 'O_NOFOLLOW', 0), mode, **options)
+
+    def unlink(self, name):
+        operand, options = self._operand(name)
+        os.unlink(operand, **options)
+
+    def rmdir(self, name):
+        operand, options = self._operand(name)
+        os.rmdir(operand, **options)
+
+    def replace(self, source, destination):
+        source, _ = self._operand(source)
+        destination, _ = self._operand(destination)
+        if self.fd is not None:
+            os.replace(source, destination, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+        else:
+            os.replace(source, destination)
+
+    def link_from(self, source_directory, source, destination, *, follow_symlinks=False):
+        source, source_options = source_directory._operand(source)
+        destination, destination_options = self._operand(destination)
+        if not follow_symlinks:
+            source_mode = os.stat(source, follow_symlinks=False, **source_options).st_mode
+            if not stat.S_ISREG(source_mode):
+                raise OSError("hard-link source is not a regular file")
+        options = {}
+        if source_options:
+            options['src_dir_fd'] = source_options['dir_fd']
+        if destination_options:
+            options['dst_dir_fd'] = destination_options['dir_fd']
+        if 'link' in {function.__name__ for function in os.supports_follow_symlinks}:
+            options['follow_symlinks'] = follow_symlinks
+        os.link(source, destination, **options)
+
+    def utime(self, name, *, ns, follow_symlinks=False):
+        operand, options = self._operand(name)
+        if not follow_symlinks and self.fd is None and os.path.islink(operand):
+            raise OSError(f"{operand} is a symbolic link; refusing to update it")
+        if 'utime' in {function.__name__ for function in os.supports_follow_symlinks}:
+            options['follow_symlinks'] = follow_symlinks
+        os.utime(operand, ns=ns, **options)
+
+
 @contextmanager
-def atomic_file(path, mode="w", encoding="utf-8"):
+def safe_directory(path, *, root, create=False):
+    """Pin a directory beneath a selected root, which may itself be a symlink.
+
+    Paths use normal CWD-relative semantics, including a selected ../site.
+    POSIX descendants are opened using O_DIRECTORY|O_NOFOLLOW. Other platforms
+    use static link/junction checks; concurrent swaps are protected only on POSIX.
+    """
+    root, parts = _rooted_parts(path, root)
+    path = root.joinpath(*parts)
+    if not _supports_rooted_fds():
+        handle = DirectoryHandle(root, _checked_directory(path, root, create))
+        try:
+            yield handle
+        finally:
+            handle.closed = True
+        return
+    flags = _directory_flags()
+    descriptor = os.open(root, flags)
+    handle = None
+    try:
+        for part in parts:
+            try:
+                child = os.open(part, flags | os.O_NOFOLLOW, dir_fd=descriptor)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(part, dir_fd=descriptor)
+                except FileExistsError:
+                    pass
+                child = os.open(part, flags | os.O_NOFOLLOW, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        handle = DirectoryHandle(root, path, descriptor)
+        yield handle
+    finally:
+        if handle is not None:
+            handle.closed = True
+        os.close(descriptor)
+
+
+@contextmanager
+def _safe_parent(path, root, create=False):
+    root, parts = _rooted_parts(path, root)
+    if not parts:
+        raise ValueError("a rooted file operation cannot replace or remove the trusted root")
+    with safe_directory(root.joinpath(*parts[:-1]), root=root, create=create) as parent:
+        yield parent, parts[-1]
+
+
+def _track_handle(handle, parent, name):
+    handle._rooted_directory = parent
+    handle._rooted_name = name
+    return handle
+
+
+def _metadata_path(handle):
+    parent = getattr(handle, '_rooted_directory', None)
+    if parent is not None:
+        path, _ = parent._operand(handle._rooted_name)
+    else:
+        path = handle.name
+    if os.path.islink(path):
+        raise OSError(f"{path} is a symbolic link; refusing metadata changes")
+    return path
+
+
+def _chmod_handle(handle, mode):
+    if hasattr(os, 'fchmod'):
+        os.fchmod(handle.fileno(), mode)
+    else:
+        os.chmod(_metadata_path(handle), mode)
+
+
+def copy_metadata(source_handle, target_handle):
+    """Copy mode/times after flushing, using fds where supported.
+
+    Both handles may come from safe_read/atomic_file. The portable fallback
+    checks the tracked destination parent before path-based metadata updates.
+    """
+    target_handle.flush()
+    source = os.fstat(source_handle.fileno())
+    _chmod_handle(target_handle, stat.S_IMODE(source.st_mode))
+    times = (source.st_atime_ns, source.st_mtime_ns)
+    if 'utime' in {function.__name__ for function in os.supports_fd}:
+        os.utime(target_handle.fileno(), ns=times)
+    else:
+        parent = getattr(target_handle, '_rooted_directory', None)
+        if parent is not None:
+            parent.utime(target_handle._rooted_name, ns=times)
+        else:
+            os.utime(_metadata_path(target_handle), ns=times)
+
+
+@contextmanager
+def safe_read(path, mode="rb", *, root, encoding="utf-8"):
+    """Read a regular file through rooted parents, rejecting links/special files."""
+    if mode not in ("r", "rb"):
+        raise ValueError("safe_read supports only 'r' and 'rb' modes")
+    with _safe_parent(path, root) as (parent, name):
+        if not stat.S_ISREG(parent.stat(name).st_mode):
+            raise OSError(f"{path} is not a regular file")
+        flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_CLOEXEC', 0)
+        descriptor = parent.open(name, flags)
+        try:
+            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+                raise OSError(f"{path} is not a regular file")
+            # We own the fd even if TextIOWrapper construction fails.
+            with os.fdopen(descriptor, mode, encoding=encoding if mode == "r" else None, closefd=False) as handle:
+                yield _track_handle(handle, parent, name)
+        finally:
+            os.close(descriptor)
+
+
+def _target_mode(parent, name, refuse_symlink):
+    try:
+        mode = parent.stat(name).st_mode
+    except FileNotFoundError:
+        return None
+    if refuse_symlink and stat.S_ISLNK(mode):
+        raise OSError(f"{name} is a symbolic link; refusing to replace it")
+    return stat.S_IMODE(mode) if stat.S_ISREG(mode) else None
+
+
+@contextmanager
+def _rooted_atomic_file(path, mode, encoding, root, refuse_symlink):
+    with _safe_parent(path, root, create=True) as (parent, name):
+        target_mode = _target_mode(parent, name, refuse_symlink)
+        temporary = None
+        try:
+            temporary_name = f".{name}.{uuid.uuid4().hex}.tmp"
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_CLOEXEC', 0)
+            descriptor = parent.open(temporary_name, flags, target_mode if target_mode is not None else 0o666)
+            temporary = temporary_name
+            try:
+                with os.fdopen(descriptor, mode, encoding=encoding if mode == "w" else None, closefd=False) as handle:
+                    _track_handle(handle, parent, temporary)
+                    if target_mode is not None:
+                        _chmod_handle(handle, target_mode)
+                    yield handle
+            finally:
+                os.close(descriptor)
+            if refuse_symlink:
+                _target_mode(parent, name, True)
+            parent.replace(temporary, name)
+            temporary = None  # The name no longer belongs to us after publication.
+        finally:
+            if temporary is not None:
+                try:
+                    parent.unlink(temporary)
+                except FileNotFoundError:
+                    pass
+
+
+@contextmanager
+def _child_directory(parent, name):
+    parent._ensure_open()
+    if parent.fd is None:
+        with safe_directory(parent.path / name, root=parent.root) as child:
+            yield child
+        return
+    descriptor = parent.open(name, _directory_flags())
+    child = DirectoryHandle(parent.root, parent.path / name, descriptor)
+    try:
+        yield child
+    finally:
+        child.closed = True
+        os.close(descriptor)
+
+
+def _remove_directory_contents(directory):
+    for name in directory.listdir():
+        try:
+            mode = directory.stat(name).st_mode
+            if stat.S_ISDIR(mode):
+                with _child_directory(directory, name) as child:
+                    _remove_directory_contents(child)
+                directory.rmdir(name)
+            else:
+                directory.unlink(name)
+        except FileNotFoundError:
+            continue  # A vanished child must not skip the rest of this tree.
+
+
+def safe_rmtree(path, *, root, missing_ok=False):
+    """Remove a descendant tree without visiting symlinks outside the selected root."""
+    try:
+        with _safe_parent(path, root) as (parent, name):
+            _target_mode(parent, name, True)
+            with _child_directory(parent, name) as directory:
+                _remove_directory_contents(directory)
+            parent.rmdir(name)
+    except FileNotFoundError:
+        if not missing_ok:
+            raise
+
+
+@contextmanager
+def atomic_file(path, mode="w", encoding="utf-8", *, root=None, refuse_symlink=False):
     """Write a text (w) or binary (wb) replacement, publishing only on success.
 
     The parent directory must exist. Each writer exclusively creates its own
     temporary file beside the destination, with the normal process umask.
     Existing regular-file permissions are retained; replacing a destination
     symlink replaces the link itself and never writes through its target.
+    With ``root``, safely create missing descendant parents and pin them for
+    every subsequent operation. Paths retain normal filesystem semantics.
     """
     if mode not in ("w", "wb"):
         raise ValueError("atomic_file supports only 'w' and 'wb' modes")
+    if root is not None:
+        with _rooted_atomic_file(path, mode, encoding, root, refuse_symlink) as handle:
+            yield handle
+        return
     path = Path(path)
+    if refuse_symlink and path.is_symlink():
+        raise OSError(f"{path} is a symbolic link; refusing to replace it")
     try:
         target_mode = path.lstat().st_mode
         target_mode = stat.S_IMODE(target_mode) if stat.S_ISREG(target_mode) else None
@@ -55,6 +402,7 @@ def atomic_file(path, mode="w", encoding="utf-8"):
                 temporary.chmod(target_mode)
             yield handle
         temporary.replace(path)
+        temporary = None
     finally:
         # Assigned only after exclusive creation succeeds: never remove a
         # pre-existing file if the randomly chosen name happens to collide.

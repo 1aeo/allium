@@ -678,7 +678,7 @@ def generate_prometheus_metrics(relay_set, output_dir: str) -> dict:
     # corrupt either the published metrics or an unrelated file.
     os.makedirs(output_dir, exist_ok=True)
     final_path = os.path.join(output_dir, "metrics")
-    with atomic_file(final_path) as f:
+    with atomic_file(final_path, root=output_dir, refuse_symlink=True) as f:
         lines = _StreamingLineSink(f)
 
         # Meta — always emitted
