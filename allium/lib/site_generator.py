@@ -22,6 +22,7 @@ from .page_writer import (
     RELAY_PAGE_SIZE,
     paginated_filename,
     pagination_context,
+    pagination_page_count,
     write_misc,
     write_pages_by_key,
     write_relay_info,
@@ -214,9 +215,7 @@ def generate_site(relay_set, args, progress_logger):
         page_ctx = _build_page_context(page_def, relay_set)
         if page_def.get("paginate"):
             relay_rows = relay_set.json.get("relays", [])
-            total_pages = max(
-                1, (len(relay_rows) + RELAY_PAGE_SIZE - 1) // RELAY_PAGE_SIZE
-            )
+            total_pages = pagination_page_count(len(relay_rows))
             output_dir, base_filename = os.path.split(page_def["output"])
             _remove_stale_pagination_files(
                 os.path.join(args.output_dir, output_dir), base_filename
@@ -277,9 +276,7 @@ def generate_site(relay_set, args, progress_logger):
                 listing_items = _deduplicate_family_listing_items(
                     listing_items, relay_set.json.get("relays", [])
                 )
-            total_pages = max(
-                1, (len(listing_items) + RELAY_PAGE_SIZE - 1) // RELAY_PAGE_SIZE
-            )
+            total_pages = pagination_page_count(len(listing_items))
             base_filename = f"{page_type}-{suffix}.html"
             _remove_stale_pagination_files(
                 os.path.join(args.output_dir, "misc"), base_filename

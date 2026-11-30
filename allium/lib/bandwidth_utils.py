@@ -110,7 +110,6 @@ def _calculate_bandwidth_stability(mean_bandwidth, std_dev, network_cv_stats, ba
 
 def _calculate_peak_performance(operator_relays, bandwidth_map, period, mean_bandwidth):
     """Calculate peak performance and capacity utilization metrics."""
-    all_values = []
     historical_max_values = []
     historical_max_by_period = {}
     
@@ -123,13 +122,6 @@ def _calculate_peak_performance(operator_relays, bandwidth_map, period, mean_ban
         if not relay_bandwidth or not relay_bandwidth.get('read_history'):
             continue
             
-        # Current period values
-        period_data = relay_bandwidth['read_history'].get(period, {})
-        if period_data.get('values') and period_data.get('factor'):
-            factor = period_data['factor']
-            values = [v * factor for v in period_data['values'] if v is not None and v >= 0]
-            all_values.extend(values)
-        
         # Historical values for peak detection
         for hist_period in ['1_year', '5_years']:
             hist_data = relay_bandwidth['read_history'].get(hist_period, {})
@@ -146,7 +138,7 @@ def _calculate_peak_performance(operator_relays, bandwidth_map, period, mean_ban
         return None, None
     
     historical_max = max(historical_max_values)
-    
+
     # Determine peak source for dynamic display
     peak_source_period = None
     for period_name, period_max in historical_max_by_period.items():
@@ -164,10 +156,10 @@ def _calculate_peak_performance(operator_relays, bandwidth_map, period, mean_ban
     
     peak_performance = {
         'ratio': ratio,
-        'percentage': ratio * 100,
+        'percentage': utilization,
         'historical_peak': historical_max,
         'time_periods': '1Y/5Y data',
-        'display': f"{ratio * 100:.0f}% of historical peak (1Y/5Y data)"
+        'display': f"{utilization:.0f}% of historical peak (1Y/5Y data)"
     }
     
     capacity_utilization = {
@@ -227,10 +219,9 @@ def _calculate_growth_trend(operator_relays, bandwidth_map, period):
     # Create display with actual dates if available
     if data_end:
         import datetime
-        days_per_third = len(daily_totals) // 3
-        recent_start = data_end - datetime.timedelta(days=days_per_third)
+        recent_start = data_end - datetime.timedelta(days=third)
         older_start = data_end - datetime.timedelta(days=len(daily_totals))
-        older_end = data_end - datetime.timedelta(days=len(daily_totals) - days_per_third)
+        older_end = data_end - datetime.timedelta(days=len(daily_totals) - third)
         
         recent_display = f"most recent ({recent_start.strftime('%b %d')} - {data_end.strftime('%b %d, %Y')})"
         older_display = f"least recent ({older_start.strftime('%b %d')} - {older_end.strftime('%b %d, %Y')})"

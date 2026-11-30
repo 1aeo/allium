@@ -133,28 +133,21 @@ def format_time_ago(timestamp_str):
         if total_seconds < 0:
             return "in the future"
 
-        # Time unit calculations (using module constants)
-        years, remainder = divmod(total_seconds, SECONDS_PER_YEAR)
-        months, remainder = divmod(remainder, SECONDS_PER_MONTH)
-        weeks, remainder = divmod(remainder, SECONDS_PER_WEEK)
-        days, remainder = divmod(remainder, SECONDS_PER_DAY)
-        hours, remainder = divmod(remainder, SECONDS_PER_HOUR)
-        minutes, seconds = divmod(remainder, SECONDS_PER_MINUTE)
-
         # Build the result with up to 3 largest units
         parts = []
         units = [
-            (years, 'y'),
-            (months, 'mo'),
-            (weeks, 'w'),
-            (days, 'd'),
-            (hours, 'h'),
-            (minutes, 'm'),
-            (seconds, 's')
+            (SECONDS_PER_YEAR, 'y'),
+            (SECONDS_PER_MONTH, 'mo'),
+            (SECONDS_PER_WEEK, 'w'),
+            (SECONDS_PER_DAY, 'd'),
+            (SECONDS_PER_HOUR, 'h'),
+            (SECONDS_PER_MINUTE, 'm'),
+            (1, 's')
         ]
 
         # Take the 3 largest non-zero units
-        for value, unit in units:
+        for seconds, unit in units:
+            value, total_seconds = divmod(total_seconds, seconds)
             if value > 0:
                 parts.append(f"{value}{unit}")
             if len(parts) == 3:

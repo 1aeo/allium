@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 
-import pytest
 import unittest
-from unittest.mock import Mock, patch, MagicMock
+from unittest.mock import patch
 
 # Import consolidated test utilities
-from helpers.fixtures import TestDataFactory, TestSetupHelpers, TestPatchingHelpers
+from helpers.fixtures import TestDataFactory, TestSetupHelpers
 from allium.lib.operator_analysis import compute_contact_display_data, format_intelligence_rating
-from allium.lib.relays import Relays
 
 
 class TestContactDataIntegrityRegression(unittest.TestCase):
@@ -118,11 +116,6 @@ class TestContactDataIntegrityRegression(unittest.TestCase):
     def test_bandwidth_breakdown_format_consistency(self, mock_format_bw):
         """Test that bandwidth breakdown formatting remains consistent."""
         mock_format_bw.side_effect = lambda bw, unit: f"{bw/1000000:.1f}"  # Convert to MB
-        
-        # Simulate the old template-based formatting
-        old_guard_bw = f"{self.expected_aggregates['guard_bandwidth']/1000000:.1f} MB/s guard"
-        old_exit_bw = f"{self.expected_aggregates['exit_bandwidth']/1000000:.1f} MB/s exit"
-        old_breakdown = f"{old_guard_bw}, {old_exit_bw}"
         
         # Test new method produces same result
         relay_data = {

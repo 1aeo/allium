@@ -193,32 +193,16 @@ def preformat_network_health_template_strings(health_metrics):
     
     # Format uptime time series data (4+ format operations eliminated)
     # Using consistent naming pattern: {role}_uptime_{period}_mean
-    uptime_series_keys = [
-        ('exit_uptime_1_month_mean', 'exit_uptime_6_months_mean', 'exit_uptime_1_year_mean', 'exit_uptime_5_years_mean'),
-        ('guard_uptime_1_month_mean', 'guard_uptime_6_months_mean', 'guard_uptime_1_year_mean', 'guard_uptime_5_years_mean'),
-        ('middle_uptime_1_month_mean', 'middle_uptime_6_months_mean', 'middle_uptime_1_year_mean', 'middle_uptime_5_years_mean'),
-        ('authority_uptime_1_month_mean', 'authority_uptime_6_months_mean', 'authority_uptime_1_year_mean', 'authority_uptime_5_years_mean')
-    ]
+    for role in ('exit', 'guard', 'middle', 'authority'):
+        health_metrics[f'{role}_uptime_series_formatted'] = " | ".join(
+            f"{health_metrics.get(f'{role}_uptime_{period}_mean', 0):.1f}%"
+            for period in ONIONOO_HISTORY_PERIODS
+        )
     
-    for keys in uptime_series_keys:
-        role = keys[0].split('_')[0]  # extract 'exit', 'guard', or 'middle'
-        formatted_values = []
-        for key in keys:
-            if key in health_metrics:
-                formatted_values.append(f"{health_metrics[key]:.1f}%")
-            else:
-                formatted_values.append("0.0%")
-        health_metrics[f'{role}_uptime_series_formatted'] = " | ".join(formatted_values)
-    
-    # Format Top 3 AS data (loop with format operations eliminated)
-    if 'top_3_as' in health_metrics:
-        for as_info in health_metrics['top_3_as']:
-            as_info['consensus_weight_percentage_formatted'] = f"{as_info['consensus_weight_percentage']:.1f}%"
-    
-    # Format Top 3 Countries data
-    if 'top_3_countries' in health_metrics:
-        for country_info in health_metrics['top_3_countries']:
-            country_info['consensus_weight_percentage_formatted'] = f"{country_info['consensus_weight_percentage']:.1f}%"
+    # The top network and country rows share the same percentage column.
+    for key in ('top_3_as', 'top_3_countries'):
+        for row in health_metrics.get(key, []):
+            row['consensus_weight_percentage_formatted'] = f"{row['consensus_weight_percentage']:.1f}%"
     
     # Format platform data (loop with format operations eliminated)  
     if 'platform_top3' in health_metrics:

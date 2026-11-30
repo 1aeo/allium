@@ -285,12 +285,17 @@ def _parse_timestamp_epoch(ts_str) -> float:
 # Meta section (always emitted)
 # ---------------------------------------------------------------------------
 
-def _write_meta_section(lines: _LineAppender, relay_set) -> None:
-    """Emit build info, generation timestamp, and source-availability metrics."""
+def _write_section_header(lines: _LineAppender, title: str) -> None:
+    """Emit the common section divider and its trailing blank line."""
     lines.append("# =========================================================================")
-    lines.append("# META (always emitted)")
+    lines.append(f"# {title}")
     lines.append("# =========================================================================")
     lines.append("")
+
+
+def _write_meta_section(lines: _LineAppender, relay_set) -> None:
+    """Emit build info, generation timestamp, and source-availability metrics."""
+    _write_section_header(lines, "META (always emitted)")
 
     _emit_help_type(lines, "aeo1_build_info",
                     "Metrics schema version and generator metadata")
@@ -304,34 +309,25 @@ def _write_meta_section(lines: _LineAppender, relay_set) -> None:
     lines.append("")
 
     # Source availability
-    dns_data = getattr(relay_set, "exit_dns_health_data", None)
-    aroi_data = getattr(relay_set, "aroi_validation_data", None)
-    dns_up = 1 if dns_data else 0
-    aroi_up = 1 if aroi_data else 0
+    sources = (
+        ("exitdnshealth", getattr(relay_set, "exit_dns_health_data", None)),
+        ("aroi", getattr(relay_set, "aroi_validation_data", None)),
+    )
 
     _emit_help_type(lines, "aeo1_source_up",
                     "Whether upstream source data was available in this generation (1=yes, 0=no)")
-    _emit(lines, "aeo1_source_up", {"source": "exitdnshealth"}, dns_up)
-    _emit(lines, "aeo1_source_up", {"source": "aroi"}, aroi_up)
+    for source, data in sources:
+        _emit(lines, "aeo1_source_up", {"source": source}, int(bool(data)))
     lines.append("")
 
     # Last success timestamps (0 if never)
-    dns_ts = 0
-    if dns_data and isinstance(dns_data, dict):
-        meta = dns_data.get("metadata", {})
-        dns_ts = _parse_timestamp_epoch(meta.get("timestamp")) or 0
-
-    aroi_ts = 0
-    if aroi_data and isinstance(aroi_data, dict):
-        meta = aroi_data.get("metadata", {})
-        aroi_ts = _parse_timestamp_epoch(meta.get("timestamp")) or 0
-
     _emit_help_type(lines, "aeo1_source_last_success_timestamp_seconds",
                     "Unix timestamp of the last successful ingest for this source")
-    _emit(lines, "aeo1_source_last_success_timestamp_seconds",
-          {"source": "exitdnshealth"}, int(dns_ts))
-    _emit(lines, "aeo1_source_last_success_timestamp_seconds",
-          {"source": "aroi"}, int(aroi_ts))
+    for source, data in sources:
+        timestamp = 0
+        if data and isinstance(data, dict):
+            timestamp = _parse_timestamp_epoch(data.get("metadata", {}).get("timestamp")) or 0
+        _emit(lines, "aeo1_source_last_success_timestamp_seconds", {"source": source}, int(timestamp))
 
 
 # ---------------------------------------------------------------------------
@@ -444,10 +440,7 @@ def _write_dns_health_section(lines: _LineAppender, relay_set,
     metadata = dns_data.get("metadata", {})
 
     lines.append("")
-    lines.append("# =========================================================================")
-    lines.append("# SECTION 1: EXIT DNS HEALTH")
-    lines.append("# =========================================================================")
-    lines.append("")
+    _write_section_header(lines, "SECTION 1: EXIT DNS HEALTH")
 
     # --- Aggregates ---
     _emit_help_type(lines, "aeo1_exit_consensus_relays_count",
@@ -583,10 +576,7 @@ def _write_aroi_section(lines: _LineAppender, relay_set,
     metadata = aroi_data.get("metadata", {})
 
     lines.append("")
-    lines.append("# =========================================================================")
-    lines.append("# SECTION 2: AROI MONITORING (state model)")
-    lines.append("# =========================================================================")
-    lines.append("")
+    _write_section_header(lines, "SECTION 2: AROI MONITORING (state model)")
 
     # --- Relay-state classification (single pass precompute) ---
     all_relays = relay_set.json.get("relays", [])

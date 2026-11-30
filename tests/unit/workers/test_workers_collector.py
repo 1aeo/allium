@@ -2,7 +2,6 @@
 Tests for lib/workers.py collector-related functions.
 """
 
-import pytest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch, MagicMock
 

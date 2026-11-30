@@ -33,10 +33,9 @@ def _axis_end(stamps):
 
 
 def _latest(svg, panel, values, text, color):
-    indexes = [index for index, value in enumerate(values) if value is not None]
-    if not indexes:
+    index = next((i for i in range(len(values) - 1, -1, -1) if values[i] is not None), None)
+    if index is None:
         return
-    index = indexes[-1]
     x, y = panel.xs[index], panel.y(values[index])
     svg.dot(x, y, 4, color)
     width = text_width(text, 13, bold=True)

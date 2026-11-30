@@ -8,14 +8,12 @@ import tempfile
 from types import SimpleNamespace
 
 from allium.lib.file_io_utils import create_cache_manager, create_timestamp_manager
-import time
 import urllib.error
 from unittest.mock import patch, MagicMock
 
 # Import consolidated test utilities
-from helpers.fixtures import TestDataFactory, TestPatchingHelpers
 from allium.lib.coordinator import Coordinator, create_relay_set_with_coordinator
-from allium.lib.workers import fetch_onionoo_details, get_worker_status
+from allium.lib.workers import get_worker_status
 from allium.lib.relays import Relays
 
 
@@ -158,7 +156,6 @@ class TestFullIntegrationFlow:
                             
                             # Check that relays were processed correctly
                             relay1 = relay_set.json["relays"][0]
-                            relay2 = relay_set.json["relays"][1]
                             
                             # Check that preprocessing was applied
                             assert "contact_md5" in relay1

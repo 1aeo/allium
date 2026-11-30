@@ -8,11 +8,7 @@ import json
 import os
 import pytest
 import tempfile
-import time
-import urllib.error
-import urllib.request
-from pathlib import Path
-from unittest.mock import patch, mock_open, MagicMock
+from unittest.mock import patch, MagicMock
 
 # Mark all tests in this file as slow - they make network calls or have complex mocking
 pytestmark = pytest.mark.slow
@@ -35,8 +31,6 @@ class TestWorkerCacheManagement:
         test_data = {"test": "data", "number": 123}
         
         with tempfile.TemporaryDirectory() as temp_dir:
-            cache_file = os.path.join(temp_dir, "test_cache.json")
-            
             with patch('allium.lib.workers.CACHE_DIR', temp_dir):
                 # Save data
                 save_cache("test_worker", test_data)

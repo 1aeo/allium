@@ -17,9 +17,7 @@ from allium.lib.consensus.consensus_evaluation import (
     format_authority_consensus_evaluation,
     _format_relay_values,
     _format_authority_table_enhanced,
-    _format_flag_summary,
     _format_reachability_summary,
-    _format_bandwidth_summary,
     _identify_issues,
     _format_thresholds_table,
     _format_bandwidth_value,
@@ -29,11 +27,7 @@ from allium.lib.consensus.consensus_evaluation import (
 
 # Import flag threshold constants for test validation
 from allium.lib.consensus.flag_thresholds import (
-    GUARD_WFU_DEFAULT,
     GUARD_TK_DEFAULT,
-    GUARD_BW_GUARANTEE,
-    HSDIR_TK_DEFAULT,
-    HSDIR_WFU_DEFAULT,
     SECONDS_PER_DAY,
 )
 from tests.conftest import FOREST44_FINGERPRINT

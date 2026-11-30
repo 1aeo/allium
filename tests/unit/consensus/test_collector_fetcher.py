@@ -14,7 +14,7 @@ Vote file format reference: https://spec.torproject.org/dir-spec/
 from datetime import datetime, timezone
 
 import pytest
-from unittest.mock import Mock, patch, MagicMock
+from unittest.mock import patch
 
 from allium.lib.consensus.collector_fetcher import (
     CollectorFetcher,
@@ -27,7 +27,6 @@ from allium.lib.consensus.collector_fetcher import (
     get_authority_registry,
     get_voting_authority_names,
     get_voting_authority_count,
-    update_voting_authorities,
     get_known_offline_authorities,
     KNOWN_OFFLINE_AUTHORITIES,
 )

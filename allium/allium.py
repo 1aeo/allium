@@ -21,9 +21,6 @@ from lib.coordinator import create_relay_set_with_coordinator, relay_count
 from lib.progress_logger import ProgressLogger
 from lib.site_generator import generate_site
 
-ABS_PATH = os.path.dirname(os.path.abspath(__file__))
-
-
 
 def ensure_output_directory(output_dir):
     """
@@ -175,20 +172,15 @@ def validate_url_arguments(args):
 
 
 if __name__ == "__main__":
-    desc = "allium: generate static tor relay metrics and statistics"
-    parser = argparse.ArgumentParser(description=desc)
+    parser = argparse.ArgumentParser(description="allium: generate static tor relay metrics and statistics")
     parser.add_argument(
         "--out",
         dest="output_dir",
-        type=str,
         default="./www",
         help='directory to store rendered files (default "./www")',
-        required=False,
     )
     parser.add_argument(
         "--base-url",
-        dest="base_url",
-        type=str,
         default="",
         help=(
             'public base URL for vanity, canonical, Open Graph, and sitemap '
@@ -196,7 +188,6 @@ if __name__ == "__main__":
             '/tor-metrics or an absolute http(s) URL is also accepted. '
             'A bare "/" is rejected'
         ),
-        required=False,
     )
     parser.add_argument(
         "--display-bandwidth-units",
@@ -207,78 +198,29 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "-p", "--progress",
-        dest="progress",
         action="store_true",
         help="show progress updates during execution",
-        required=False,
     )
-    parser.add_argument(
-        "--onionoo-details-url",
-        dest="onionoo_details_url",
-        type=str,
-        default="https://onionoo.torproject.org/details",
-        help=(
-            "onionoo details API HTTP URL (default "
-            '"https://onionoo.torproject.org/details")'
-        ),
-        required=False,
-    )
-    parser.add_argument(
-        "--onionoo-uptime-url",
-        dest="onionoo_uptime_url",
-        type=str,
-        default="https://onionoo.torproject.org/uptime",
-        help=(
-            "onionoo uptime API HTTP URL (default "
-            '"https://onionoo.torproject.org/uptime")'
-        ),
-        required=False,
-    )
-    parser.add_argument(
-        "--onionoo-bandwidth-url",
-        dest="onionoo_bandwidth_url",
-        type=str,
-        default="https://onionoo.torproject.org/bandwidth",
-        help=(
-            "onionoo historical bandwidth API HTTP URL (default "
-            '"https://onionoo.torproject.org/bandwidth")'
-        ),
-        required=False,
-    )
-    parser.add_argument(
-        "--aroi-url",
-        dest="aroi_url",
-        type=str,
-        default="https://aroivalidator.1aeo.com/latest.json",
-        help=(
-            "AROI validator API HTTP URL (default "
-            '"https://aroivalidator.1aeo.com/latest.json")'
-        ),
-        required=False,
-    )
-    parser.add_argument(
-        "--exit-dns-health-url",
-        dest="exit_dns_health_url",
-        type=str,
-        default="https://exitdnshealth.1aeo.com/latest.json",
-        help=(
-            "Exit DNS Health API HTTP URL (default "
-            '"https://exitdnshealth.1aeo.com/latest.json")'
-        ),
-        required=False,
-    )
+    for flag, url, label in (
+        ("onionoo-details", "https://onionoo.torproject.org/details", "onionoo details"),
+        ("onionoo-uptime", "https://onionoo.torproject.org/uptime", "onionoo uptime"),
+        ("onionoo-bandwidth", "https://onionoo.torproject.org/bandwidth", "onionoo historical bandwidth"),
+        ("aroi", "https://aroivalidator.1aeo.com/latest.json", "AROI validator"),
+        ("exit-dns-health", "https://exitdnshealth.1aeo.com/latest.json", "Exit DNS Health"),
+    ):
+        parser.add_argument(
+            f"--{flag}-url", default=url,
+            help=f'{label} API HTTP URL (default "{url}")',
+        )
     parser.add_argument(
         "--bandwidth-cache-hours",
-        dest="bandwidth_cache_hours",
         type=int,
         default=12,
         help="hours to cache historical bandwidth data before refreshing (default: 12)",
-        required=False,
     )
     parser.add_argument(
         "--apis",
         dest="enabled_apis",
-        type=str,
         choices=['details', 'all'],
         default='all',
         help=(
@@ -287,7 +229,6 @@ if __name__ == "__main__":
             "all (~2.4GB memory, details + uptime APIs). "
             "Default: all"
         ),
-        required=False,
     )
     parser.add_argument(
         "--filter-downtime",
@@ -298,7 +239,6 @@ if __name__ == "__main__":
             "filter out relays not seen for more than N days, even if Onionoo still marks "
             "them running (default: 7, use 0 to disable)"
         ),
-        required=False,
     )
     parser.add_argument(
         "--workers",
@@ -306,7 +246,6 @@ if __name__ == "__main__":
         type=int,
         default=max(4, os.cpu_count() or 4),
         help="parallel workers for page generation (default: auto-detected CPU count, min 4)",
-        required=False,
     )
     parser.add_argument(
         "--no-charts",
@@ -403,11 +342,9 @@ if __name__ == "__main__":
     progress_logger = ProgressLogger(start_time, total_steps, args.progress)
 
     if args.progress:
-        print(f"🌐 Allium - Tor Relay Analytics Generator")
-        print(f"========================================")
-        check_dependencies(show_progress=True)
-    else:
-        check_dependencies(show_progress=False)
+        print("🌐 Allium - Tor Relay Analytics Generator")
+        print("========================================")
+    check_dependencies(show_progress=args.progress)
     
     # PNG charts need cairocffi, numpy and the cairo library: check before fetching anything. Asked for, they
     # are required; by default SVG stands in, and the notice (again at the end) says how to install them.

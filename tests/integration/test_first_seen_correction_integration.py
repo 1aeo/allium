@@ -10,7 +10,6 @@ Relays() categorisation see the corrected values.
 """
 
 import json
-import os
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path

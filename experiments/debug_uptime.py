@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 
-import json
 import sys
 sys.path.append('./lib')
 from coordinator import create_relay_set_with_coordinator

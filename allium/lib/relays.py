@@ -431,7 +431,7 @@ class Relays:
         # Group relays by AROI domain (or individual contact for non-AROI)
         domain_to_relays = defaultdict(list)
         
-        for idx, relay in enumerate(self.json["relays"]):
+        for relay in self.json["relays"]:
             contact = relay.get("contact", "")
             aroi_domain, aroi_version, aroi_proof_type = self._simple_aroi_parsing(contact)
 
@@ -452,7 +452,7 @@ class Relays:
                 # Use contact string itself as key for individual operators
                 group_key = f"individual_contact:{contact}"
             
-            domain_to_relays[group_key].append((idx, relay, contact))
+            domain_to_relays[group_key].append(relay)
         
         # Create hashes for each group
         # NOTE: MD5 is used here for deterministic URL-safe grouping of contacts,
@@ -468,8 +468,8 @@ class Relays:
                 unified_hash = hashlib.md5(contact.encode("utf-8")).hexdigest()
             
             # Apply hash to all relays in group
-            for idx, relay, contact in relay_group:
-                self.json["relays"][idx]["contact_md5"] = unified_hash
+            for relay in relay_group:
+                relay["contact_md5"] = unified_hash
 
     def _preprocess_template_data(self):
         """

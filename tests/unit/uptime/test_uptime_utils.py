@@ -10,7 +10,6 @@ Tests cover:
 - Edge case handling and data integrity
 """
 
-import statistics
 import time
 import unittest
 from datetime import datetime, timedelta, timezone

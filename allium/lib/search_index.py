@@ -61,7 +61,7 @@ def extract_common_prefix(nicknames: List[str]) -> Optional[str]:
     Find the longest common prefix among a list of nicknames.
     Used to detect operator naming patterns (e.g., "relay1", "relay2" -> "relay").
     
-    Uses efficient sorting-based algorithm: only compares first and last sorted items.
+    Only compares the lexicographically first and last names.
     """
     if not nicknames or len(nicknames) < 2:
         return None
@@ -71,25 +71,12 @@ def extract_common_prefix(nicknames: List[str]) -> Optional[str]:
     if len(valid_names) < 2:
         return None
 
-    # Sort once, then compare first vs last (lexicographically most different)
-    sorted_names = sorted(valid_names, key=str.lower)
-    first = sorted_names[0].lower()
-    last = sorted_names[-1].lower()
-
-    # Find common prefix length
-    prefix_len = 0
-    min_len = min(len(first), len(last))
-    for i in range(min_len):
-        if first[i] == last[i]:
-            prefix_len += 1
-        else:
-            break
-
-    if prefix_len < MIN_PREFIX_LENGTH:
-        return None
+    first = min(valid_names, key=str.lower)
+    last = max(valid_names, key=str.lower)
+    prefix_len = len(os.path.commonprefix((first.lower(), last.lower())))
 
     # Strip trailing numbers and separators
-    prefix = sorted_names[0][:prefix_len].rstrip(PREFIX_STRIP_CHARS)
+    prefix = first[:prefix_len].rstrip(PREFIX_STRIP_CHARS)
 
     if len(prefix) < MIN_PREFIX_LENGTH:
         return None
@@ -281,29 +268,27 @@ def _collect_lookup_data(
 
 
 def _process_relay_batch(
-    batch: List[Tuple[int, Dict[str, Any]]],
+    batch: List[Dict[str, Any]],
     family_membership: Dict[str, str],
     valid_family_ids: Set[str]
-) -> Tuple[List[Tuple[int, Dict[str, Any]]], Dict[str, str], Dict[str, str], Set[str]]:
+) -> Tuple[List[Dict[str, Any]], Dict[str, str], Dict[str, str], Set[str]]:
     """
     Process a batch of relays for parallel execution.
     
     Returns:
-        Tuple of (indexed_entries, as_names, country_names, flags)
-        where indexed_entries is List[(original_index, entry)]
+        Tuple of (entries, as_names, country_names, flags), in batch order.
     """
-    indexed_entries: List[Tuple[int, Dict[str, Any]]] = []
+    entries: List[Dict[str, Any]] = []
     as_names: Dict[str, str] = {}
     country_names: Dict[str, str] = {}
     flags: Set[str] = set()
 
-    for idx, relay in batch:
+    for relay in batch:
         family_id = _get_valid_family_id(relay['fingerprint'], family_membership, valid_family_ids)
-        entry = compact_relay_entry(relay, family_id)
-        indexed_entries.append((idx, entry))
+        entries.append(compact_relay_entry(relay, family_id))
         _collect_lookup_data(relay, as_names, country_names, flags)
 
-    return indexed_entries, as_names, country_names, flags
+    return entries, as_names, country_names, flags
 
 
 def _platform_page_keys(platform_pages: Dict[str, Any]) -> List[str]:
@@ -386,13 +371,9 @@ def generate_search_index(
     if use_threads:
         # Parallel processing for large datasets
         batch_size = max(100, relay_count // MAX_WORKERS)
-        batches = []
-        for i in range(0, relay_count, batch_size):
-            batch = [(j, relays[j]) for j in range(i, min(i + batch_size, relay_count))]
-            batches.append(batch)
+        batches = [relays[i:i + batch_size] for i in range(0, relay_count, batch_size)]
 
         # Process batches in parallel
-        indexed_entries: List[Tuple[int, Dict[str, Any]]] = []
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
             futures = [
                 executor.submit(_process_relay_batch, batch, family_membership, valid_family_ids)
@@ -405,21 +386,14 @@ def generate_search_index(
             # diffs of generated site trees)
             for future in futures:
                 batch_entries, batch_as, batch_countries, batch_flags = future.result()
-                indexed_entries.extend(batch_entries)
+                relay_entries.extend(batch_entries)
                 as_names.update(batch_as)
                 country_names.update(batch_countries)
                 flags.update(batch_flags)
 
-        # Sort by original index to maintain order
-        indexed_entries.sort(key=lambda x: x[0])
-        relay_entries = [entry for _, entry in indexed_entries]
     else:
-        # Sequential processing for small datasets (uses same helpers as parallel)
-        for relay in relays:
-            family_id = _get_valid_family_id(relay['fingerprint'], family_membership, valid_family_ids)
-            entry = compact_relay_entry(relay, family_id)
-            relay_entries.append(entry)
-            _collect_lookup_data(relay, as_names, country_names, flags)
+        relay_entries, as_names, country_names, flags = _process_relay_batch(
+            relays, family_membership, valid_family_ids)
 
     # ==========================================================================
     # PHASE 3: Process families (O(f) where f = valid families)

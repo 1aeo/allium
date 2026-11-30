@@ -88,8 +88,7 @@ class AuthorityMonitor:
             for future in concurrent.futures.as_completed(future_to_auth):
                 auth_name = future_to_auth[future]
                 try:
-                    result = future.result()
-                    status[auth_name] = result
+                    status[auth_name] = future.result()
                 except Exception as e:
                     logger.warning(f"Failed to check {auth_name}: {e}")
                     status[auth_name] = {
@@ -143,6 +142,12 @@ class AuthorityMonitor:
         port = parsed.port or (443 if parsed.scheme == 'https' else 80)
         
         start_time = time.time()
+        status = {
+            'online': False,
+            'latency_ms': None,
+            'status_code': None,
+            'error': None,
+        }
         
         try:
             # Use TCP socket connection to measure latency
@@ -153,49 +158,23 @@ class AuthorityMonitor:
             latency_ms = (time.time() - start_time) * 1000
             sock.close()
             
-            if result == 0:
-                return {
-                    'online': True,
-                    'latency_ms': round(latency_ms, 1),
-                    'status_code': None,
-                    'error': None,
-                    'checked_at': datetime.now(timezone.utc).isoformat(),
-                }
-            else:
-                return {
-                    'online': False,
-                    'latency_ms': round(latency_ms, 1),
-                    'status_code': None,
-                    'error': f"Connection refused (code {result})",
-                    'checked_at': datetime.now(timezone.utc).isoformat(),
-                }
+            status.update(
+                online=result == 0,
+                latency_ms=round(latency_ms, 1),
+                error=None if result == 0 else f"Connection refused (code {result})",
+            )
                 
         except socket.timeout:
-            return {
-                'online': False,
-                'latency_ms': None,
-                'status_code': None,
-                'error': 'Connection timed out',
-                'checked_at': datetime.now(timezone.utc).isoformat(),
-            }
+            status['error'] = 'Connection timed out'
             
         except socket.gaierror as e:
-            return {
-                'online': False,
-                'latency_ms': None,
-                'status_code': None,
-                'error': f"DNS resolution failed: {e}",
-                'checked_at': datetime.now(timezone.utc).isoformat(),
-            }
+            status['error'] = f"DNS resolution failed: {e}"
             
         except Exception as e:
-            return {
-                'online': False,
-                'latency_ms': None,
-                'status_code': None,
-                'error': str(e),
-                'checked_at': datetime.now(timezone.utc).isoformat(),
-            }
+            status['error'] = str(e)
+
+        status['checked_at'] = datetime.now(timezone.utc).isoformat()
+        return status
     
     def get_summary(self, status: Optional[Dict[str, dict]] = None) -> dict:
         """
@@ -245,9 +224,11 @@ class AuthorityMonitor:
             status = self._cached_status or self.check_all_authorities()
         
         alerts = []
+        offline_count = 0
         
         for name, s in status.items():
             if not s.get('online'):
+                offline_count += 1
                 alerts.append({
                     'severity': 'error',
                     'authority': name,
@@ -263,7 +244,6 @@ class AuthorityMonitor:
                 })
         
         # Check if too many authorities are down
-        offline_count = sum(1 for s in status.values() if not s.get('online'))
         if offline_count >= 3:
             alerts.insert(0, {
                 'severity': 'critical',

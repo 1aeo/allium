@@ -144,7 +144,7 @@ class TestCoordinator:
         # Mock the threaded fetch method to return our test data
         mock_all_data = {'onionoo_details': mock_data}
         with patch.object(coordinator, 'fetch_all_apis_threaded', return_value=mock_all_data) as mock_fetch:
-            with patch('builtins.print') as mock_print:
+            with patch('builtins.print'):
                 result = coordinator.fetch_onionoo_data()
                 
                 assert result == mock_data
@@ -157,7 +157,7 @@ class TestCoordinator:
         # Mock the threaded fetch method to return empty data
         mock_all_data = {'onionoo_details': None}
         with patch.object(coordinator, 'fetch_all_apis_threaded', return_value=mock_all_data) as mock_fetch:
-            with patch('builtins.print') as mock_print:
+            with patch('builtins.print'):
                 result = coordinator.fetch_onionoo_data()
                 
                 assert result is None
@@ -169,7 +169,7 @@ class TestCoordinator:
         
         # Mock the threaded fetch method to raise an exception
         with patch.object(coordinator, 'fetch_all_apis_threaded', side_effect=Exception("Network error")) as mock_fetch:
-            with patch('builtins.print') as mock_print:
+            with patch('builtins.print'):
                 result = coordinator.fetch_onionoo_data()
                 
                 assert result is None
@@ -638,7 +638,7 @@ class TestCoordinatorMultiAPI:
         mock_relay_set = MagicMock()
         mock_relay_set.json = mock_details_data
         
-        with patch('allium.lib.coordinator.Relays', return_value=mock_relay_set) as mock_relays:
+        with patch('allium.lib.coordinator.Relays', return_value=mock_relay_set):
             result = coordinator.create_relay_set(mock_details_data)
             
             assert result == mock_relay_set

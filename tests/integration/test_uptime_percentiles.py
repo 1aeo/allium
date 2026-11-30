@@ -7,7 +7,6 @@ ensuring the network uptime percentiles feature works correctly end-to-end.
 
 import hashlib
 import unittest
-from unittest.mock import Mock, patch, MagicMock
 
 from allium.lib.operator_analysis import calculate_operator_reliability
 from allium.lib.relays import Relays
@@ -98,9 +97,6 @@ class TestNetworkUptimePercentilesIntegration(unittest.TestCase):
         setattr(relays, 'uptime_data', self.mock_uptime_data)
         relays._reprocess_uptime_data()
         
-        # Get a contact's display data
-        contact_hash = self._hash_contact('operator1@example.com')
-        
         # Verify the relay object was created successfully
         self.assertIsNotNone(relays)
         self.assertTrue(hasattr(relays, 'json'))
@@ -116,8 +112,6 @@ class TestNetworkUptimePercentilesIntegration(unittest.TestCase):
         )
         setattr(relays, 'uptime_data', self.mock_uptime_data)
         relays._reprocess_uptime_data()
-        
-        contact_hash = self._hash_contact('operator1@example.com')
         
         # Verify the object has the necessary data
         self.assertIsNotNone(relays)
@@ -205,7 +199,6 @@ class TestNetworkUptimePercentilesIntegration(unittest.TestCase):
         
         # Get contact hash for operator1@example.com using proper method
         contact_hash = self._hash_contact('operator1@example.com')
-        
         # Get operator relays (should be 2 relays)
         operator_relays = [r for r in self.mock_relay_data['relays'] 
                           if r.get('contact') == 'operator1@example.com']
@@ -295,4 +288,4 @@ class TestNetworkUptimePercentilesIntegration(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    unittest.main() 
+    unittest.main()

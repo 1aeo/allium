@@ -64,13 +64,15 @@ def calculate_network_bandwidth_percentiles(bandwidth_data, relay_set):
             
         # Calculate percentiles
         operator_bandwidth_values.sort()
+        quantiles_20 = statistics.quantiles(operator_bandwidth_values, n=20)
+        quantiles_4 = statistics.quantiles(operator_bandwidth_values, n=4)
         
         return {
-            'percentile_5': statistics.quantiles(operator_bandwidth_values, n=20)[0],   # 5th percentile
-            'percentile_25': statistics.quantiles(operator_bandwidth_values, n=4)[0],   # 25th percentile  
+            'percentile_5': quantiles_20[0],                                             # 5th percentile
+            'percentile_25': quantiles_4[0],                                            # 25th percentile
             'percentile_50': statistics.median(operator_bandwidth_values),              # Median
-            'percentile_75': statistics.quantiles(operator_bandwidth_values, n=4)[2],   # 75th percentile
-            'percentile_95': statistics.quantiles(operator_bandwidth_values, n=20)[18], # 95th percentile
+            'percentile_75': quantiles_4[2],                                            # 75th percentile
+            'percentile_95': quantiles_20[18],                                           # 95th percentile
             'total_operators': len(operator_bandwidth_values)
         }
         

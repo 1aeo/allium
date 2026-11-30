@@ -68,6 +68,11 @@ logger = logging.getLogger(__name__)
 RELAY_PAGE_SIZE = 200
 
 
+def pagination_page_count(item_count):
+    """Number of pages for a listing, including one page for an empty group."""
+    return max(1, (item_count + RELAY_PAGE_SIZE - 1) // RELAY_PAGE_SIZE)
+
+
 def paginated_filename(base_filename, page_number):
     """Return the generated filename for a 1-based pagination page."""
     if page_number <= 1:
@@ -154,15 +159,15 @@ def _aroi_section_hrefs(status, ordered_relays, base_filename, page_number=None,
     positions = {relay.get('fingerprint'): index for index, relay in enumerate(ordered_relays)}
     hrefs = {}
     for section, keys in AROI_SECTION_LISTS.items():
-        indexes = [
+        first_index = min((
             positions[entry['relay'].get('fingerprint')]
             for key in keys for entry in status.get(key) or ()
             if isinstance(entry, dict)
             and entry.get('relay', {}).get('fingerprint') in positions
-        ]
-        if not indexes:
+        ), default=None)
+        if first_index is None:
             continue
-        page = min(indexes) // RELAY_PAGE_SIZE + 1
+        page = first_index // RELAY_PAGE_SIZE + 1
         if page == page_number:
             target = ""
         else:
@@ -500,7 +505,7 @@ def _compute_contact_predata(relay_set, contact_hash, aroi_validation_timestamp,
     else:
         contact_validation_status = _contact_validation_status(relay_set, members)
     
-    aroi_domain = members[0].get("aroi_domain") if members else None
+    aroi_domain = members[0].get("aroi_domain")
     is_validated_aroi = (aroi_domain and aroi_domain != "none" and
                         aroi_domain in validated_aroi_domains)
 
@@ -652,7 +657,7 @@ def write_misc(
     # Add AROI validation status to contact data for misc-contacts templates
     # This runs before write_pages_by_key, so we calculate once and store for reuse
     if template.name == "misc-contacts.html":
-        for contact_hash, contact_data in relay_set.json["sorted"].get("contact", {}).items():
+        for contact_data in relay_set.json["sorted"].get("contact", {}).values():
             # Only calculate if not already stored
             if "aroi_validation_status" not in contact_data:
                 relay_indices = contact_data.get("relays", [])
@@ -680,7 +685,7 @@ def write_misc(
         "reverse": reverse,
         "is_index": is_index,
         "page_ctx": page_ctx,
-        "validated_aroi_domains": relay_set.validated_aroi_domains if hasattr(relay_set, 'validated_aroi_domains') else set(),
+        "validated_aroi_domains": getattr(relay_set, 'validated_aroi_domains', set()),
         "base_url": relay_set.base_url,
         "canonical_url": canonical_url_for_output(relay_set.base_url, path),
         "pagination": pagination,
@@ -702,8 +707,7 @@ def write_misc(
         # precompute pattern already used for misc-contacts.
         from .aroi_validation import classify_v3_tier
         all_relays_list = relay_set.json.get('relays', [])
-        for fam_hash, fam_data in (relay_set.json.get('sorted', {})
-                                                  .get('family', {}).items()):
+        for fam_data in relay_set.json.get('sorted', {}).get('family', {}).values():
             if 'aroi_v3_tier' in fam_data:
                 continue  # already computed
             relay_idxs = fam_data.get('relays', [])
@@ -716,7 +720,7 @@ def write_misc(
                      if ix < len(all_relays_list)
                      and all_relays_list[ix].get('aroi_version') == '3')
             fam_data['aroi_v3_tier'] = classify_v3_tier(v3, total)
-            fam_data['aroi_v3_pct'] = (v3 / total * 100) if total else 0.0
+            fam_data['aroi_v3_pct'] = v3 / total * 100
     elif template.name == "misc-authorities.html":
         # Reuse existing authority uptime data from consolidated processing
         authorities_data = get_directory_authorities_data(relay_set)
@@ -1312,12 +1316,10 @@ def _render_contact_variants(template, relay_set, base_template_args, dir_path, 
         safe_domain = _sanitize_path_component(aroi_domain.lower())
         potential_vanity_dir = os.path.join(output_root, safe_domain)
 
+        _cleanup_vanity_sort_files(potential_vanity_dir)
         if _vanity_dir_name(relay_set, contact_data):
-            _cleanup_vanity_sort_files(potential_vanity_dir)
             vanity_dir = potential_vanity_dir
             os.makedirs(vanity_dir, exist_ok=True)
-        else:
-            _cleanup_vanity_sort_files(potential_vanity_dir)
 
     # Determine which sort modes to generate
     relay_count = _contact_relay_count(base_template_args)
@@ -1337,9 +1339,8 @@ def _render_contact_variants(template, relay_set, base_template_args, dir_path, 
             enabled_modes=modes_to_render,
         )
         sorted_relays = variant_args.get('relay_subset', [])
-        total_pages = max(
-            1, (len(sorted_relays) + RELAY_PAGE_SIZE - 1) // RELAY_PAGE_SIZE
-        )
+        total_pages = pagination_page_count(len(sorted_relays))
+        status = variant_args.get('contact_validation_status')
 
         for page_number in range(1, total_pages + 1):
             filename = paginated_filename(base_filename, page_number)
@@ -1368,7 +1369,6 @@ def _render_contact_variants(template, relay_set, base_template_args, dir_path, 
                 relay_set.base_url, canonical_path
             )
 
-            status = variant_args.get('contact_validation_status')
             if isinstance(status, dict):
                 template_args['contact_validation_status_full'] = status
                 template_args['contact_validation_status'] = (
@@ -1470,17 +1470,21 @@ def _write_contact_pages_parallel(relay_set, sorted_values, template, output_pat
     except Exception as e:
         relay_set.progress_logger.log_without_increment(f"Contact multiprocessing failed ({e}), falling back to sequential...")
         relay_set.mp_workers = 0
-        for retry in range(3):
-            try:
-                if os.path.exists(output_path):
-                    rmtree(output_path)
-                os.makedirs(output_path)
-                break
-            except OSError:
-                if retry < 2:
-                    time.sleep(0.1)
-
+        _clear_partial_output(output_path)
         _write_contact_pages_sequential(relay_set, sorted_values, template, output_path, the_prefixed, start_time)
+
+
+def _clear_partial_output(output_path):
+    """Clear a stopped worker pool's partial pages, retrying lingering handles."""
+    for retry in range(3):
+        try:
+            if os.path.exists(output_path):
+                rmtree(output_path)
+            os.makedirs(output_path)
+            break
+        except OSError:
+            if retry < 2:
+                time.sleep(0.1)
 
 
 def write_pages_by_key(relay_set, k):
@@ -1508,7 +1512,7 @@ def write_pages_by_key(relay_set, k):
     
     # Use multiprocessing for large page sets on systems with fork(). Count
     # output files, not groups: the 12 flags alone span ~300 pages.
-    output_files = sum(max(1, (len(group.get("relays", [])) + RELAY_PAGE_SIZE - 1) // RELAY_PAGE_SIZE)
+    output_files = sum(pagination_page_count(len(group.get("relays", [])))
                        for group in relay_set.json["sorted"][k].values())
     use_mp = relay_set.mp_workers > 0 and output_files >= 100
 
@@ -1538,7 +1542,7 @@ def write_pages_by_key(relay_set, k):
         os.makedirs(dir_path, exist_ok=True)
 
         relay_count = len(i.get("relays", []))
-        total_pages = max(1, (relay_count + RELAY_PAGE_SIZE - 1) // RELAY_PAGE_SIZE)
+        total_pages = pagination_page_count(relay_count)
         for page_number in range(1, total_pages + 1):
             output_filename = paginated_filename("index.html", page_number)
 
@@ -1546,7 +1550,7 @@ def write_pages_by_key(relay_set, k):
             render_start = time.time()
             template_args = build_template_args(
                 relay_set, k, v, i, the_prefixed,
-                relay_set.validated_aroi_domains if hasattr(relay_set, 'validated_aroi_domains') else set(),
+                getattr(relay_set, 'validated_aroi_domains', set()),
                 page_number=page_number,
                 total_pages=total_pages,
                 output_filename=output_filename,
@@ -1566,8 +1570,7 @@ def write_pages_by_key(relay_set, k):
         if page_count % 1000 == 0:
             relay_set.progress_logger.log_without_increment(f"Processed {page_count} {k} pages...")
 
-    end_time = time.time()
-    total_time = end_time - start_time
+    total_time = time.time() - start_time
     
     # Log completion with progress increment for granular tracking
     relay_set.progress_logger.log(
@@ -1763,7 +1766,7 @@ def write_pages_parallel(relay_set, k, sorted_values, template, output_path, the
         dir_path = os.path.join(output_path, v_safe.lower() if k == "flag" else v_safe)
         os.makedirs(dir_path, exist_ok=True)
         relay_count = len(relay_set.json["sorted"][k][v].get("relays", []))
-        total_pages = max(1, (relay_count + RELAY_PAGE_SIZE - 1) // RELAY_PAGE_SIZE)
+        total_pages = pagination_page_count(relay_count)
         for page_number in range(1, total_pages + 1):
             output_filename = paginated_filename("index.html", page_number)
             html_path = os.path.join(dir_path, output_filename)
@@ -1792,17 +1795,7 @@ def write_pages_parallel(relay_set, k, sorted_values, template, output_path, the
         relay_set.progress_logger.log_without_increment(f"Multiprocessing failed ({e}), falling back to sequential...")
         relay_set.mp_workers = 0
         
-        # Clean up partial output before sequential fallback (with retry for lingering file handles)
-        for retry in range(3):
-            try:
-                if os.path.exists(output_path):
-                    rmtree(output_path)
-                os.makedirs(output_path)
-                break
-            except OSError:
-                if retry < 2:
-                    time.sleep(0.1)  # Brief pause before retry
-        
+        _clear_partial_output(output_path)
         write_pages_by_key(relay_set, k)
 
 class _RelayPageRenderer:

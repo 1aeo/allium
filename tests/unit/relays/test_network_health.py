@@ -4,7 +4,6 @@ Test network health dashboard calculations and metrics
 """
 
 import unittest
-from unittest.mock import Mock, patch
 
 from jinja2 import Environment
 

@@ -1624,16 +1624,16 @@ def compute_flag_consensus(authority_votes: List[dict]) -> dict:
     if not isinstance(authority_votes, list):
         authority_votes = []
     flag_counts = {}
+    total_voting = 0
     for vote in authority_votes:
         if not isinstance(vote, dict) or not vote.get('voted'):
             continue
+        total_voting += 1
         flags = vote.get('flags') or []
         if not isinstance(flags, (list, tuple)):
             continue
         for flag in flags:
             flag_counts[flag] = flag_counts.get(flag, 0) + 1
-    
-    total_voting = sum(1 for v in authority_votes if isinstance(v, dict) and v.get('voted'))
     
     unanimous_flags = {f for f, c in flag_counts.items() if c == total_voting}
     partial_flags = {f for f, c in flag_counts.items() if 0 < c < total_voting}
