@@ -2,6 +2,7 @@
 
 import os
 import re
+import errno
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -33,6 +34,124 @@ def texts_of(svg):
 
 def height(path):
     return int(ET.parse(path).getroot().get("height"))
+
+
+def test_svg_write_replaces_a_link_without_overwriting_its_target(tmp_path):
+    outside = tmp_path / "outside.svg"
+    outside.write_text("user data", encoding="utf-8")
+    output = tmp_path / "chart.svg"
+    output.symlink_to(outside)
+    charts = writer([], {}, cache_dir=str(tmp_path / "cache"))
+    drawing = Svg(100).finish(40)
+    assert charts._save(str(tmp_path), "chart", lambda: drawing) == 40
+    assert outside.read_text(encoding="utf-8") == "user data"
+    assert not output.is_symlink()
+    assert output.read_text(encoding="utf-8") == drawing.document()
+
+
+def test_png_cache_write_does_not_follow_legacy_temporary_symlink(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    charts = writer([], {}, cache_dir=str(cache))
+    charts.cache = str(cache)
+    charts.raster = SimpleNamespace(png=lambda *args: b"generated png")
+    drawing = Svg(100).finish(40)
+    output = tmp_path / "chart.png"
+    charts._png(drawing, str(output))
+    cached = next(cache.glob("*.png"))
+    cached.unlink()
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"user data")
+    legacy_partial = cache / (cached.name + "." + str(os.getpid()))
+    legacy_partial.symlink_to(outside)
+
+    charts._png(drawing, str(output))
+
+    assert outside.read_bytes() == b"user data"
+    assert output.read_bytes() == b"generated png"
+    assert legacy_partial.is_symlink()
+
+
+def test_png_cache_hit_refuses_a_symlink_to_unrelated_content(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    charts = writer([], {}, cache_dir=str(cache))
+    charts.cache = str(cache)
+    charts.raster = SimpleNamespace(png=lambda *args: b"generated png")
+    drawing = Svg(100).finish(40)
+    output = tmp_path / "chart.png"
+    charts._png(drawing, str(output))
+    cached = next(cache.glob("*.png"))
+    cached.unlink()
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"private data")
+    cached.symlink_to(outside)
+
+    with pytest.raises(OSError, match="symbolic link"):
+        charts._png(drawing, str(output))
+
+    assert outside.read_bytes() == b"private data"
+    assert output.read_bytes() == b"generated png"
+
+
+def test_failed_png_copy_preserves_previous_output_and_cleans_temporary(tmp_path, monkeypatch):
+    from allium.lib.charts import render
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    charts = writer([], {}, cache_dir=str(cache))
+    charts.cache = str(cache)
+    charts.raster = SimpleNamespace(png=lambda *args: b"generated png")
+    drawing = Svg(100).finish(40)
+    charts._png(drawing, str(tmp_path / "seed.png"))
+    output = tmp_path / "chart.png"
+    output.write_bytes(b"last-known-good")
+
+    def cross_device(*args, **kwargs):
+        raise OSError(errno.EXDEV, "different filesystems")
+
+    def fail_during_copy(source, destination, *args, **kwargs):
+        if hasattr(destination, "write"):
+            destination.write(b"partial")
+        else:
+            with open(destination, "wb") as handle:
+                handle.write(b"partial")
+        raise OSError(errno.ENOSPC, "disk full")
+
+    monkeypatch.setattr(render.os, "link", cross_device)
+    monkeypatch.setattr(render.shutil, "copy2", fail_during_copy)
+    monkeypatch.setattr(render.shutil, "copyfileobj", fail_during_copy)
+    with pytest.raises(OSError, match="disk full"):
+        charts._png(drawing, str(output))
+
+    assert output.read_bytes() == b"last-known-good"
+    assert list(tmp_path.glob(".*.tmp")) == []
+
+
+def test_png_publication_keeps_hardlink_and_cross_device_mtime(tmp_path, monkeypatch):
+    from allium.lib.charts import render
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    charts = writer([], {}, cache_dir=str(cache))
+    charts.cache = str(cache)
+    charts.raster = SimpleNamespace(png=lambda *args: b"generated png")
+    drawing = Svg(100).finish(40)
+    charts._png(drawing, str(tmp_path / "seed.png"))
+    cached = next(cache.glob("*.png"))
+    os.utime(cached, ns=(1_000_000_000, 1_000_000_000))
+    output = tmp_path / "chart.png"
+    output.write_bytes(b"old")
+    charts._png(drawing, str(output))
+    assert output.stat().st_ino == cached.stat().st_ino
+    assert output.stat().st_mtime_ns == cached.stat().st_mtime_ns
+
+    def cross_device(*args, **kwargs):
+        raise OSError(errno.EXDEV, "different filesystems")
+
+    monkeypatch.setattr(render.os, "link", cross_device)
+    charts._png(drawing, str(output))
+    assert output.read_bytes() == b"generated png"
+    assert output.stat().st_mtime_ns == cached.stat().st_mtime_ns
+    assert list(tmp_path.glob(".*.tmp")) == []
 
 
 def test_relay_charts_carry_identity_title_legend_and_footnote(tmp_path):

@@ -109,6 +109,8 @@ def _write_html(path, rendered):
     that pass left it: as read back with universal newlines after a
     text-mode write (CR/CRLF become LF).
     """
+    if os.path.islink(path):
+        raise OSError(f"{path} is a symbolic link; refusing to overwrite its target")
     text = rendered
     if os.linesep != "\n":
         text = text.replace("\n", os.linesep)
@@ -645,6 +647,15 @@ def write_misc(
         reverse:     passed to sort() function in family and networks pages
         is_index:    whether document is main index listing, limits list to 500
     """
+    root = os.path.abspath(relay_set.output_dir)
+    output = os.path.abspath(os.path.join(root, path))
+    if os.path.commonpath((root, output)) != root:
+        raise ValueError(f"HTML output path escapes the output directory: {path}")
+    parent = root
+    for component in os.path.relpath(os.path.dirname(output), root).split(os.sep):
+        parent = os.path.join(parent, component)
+        if os.path.islink(parent):
+            raise OSError(f"{parent} is a symbolic link; refusing to write HTML through it")
     template = ENV.get_template(template)
     # relay_subset passed directly to template for thread safety
     if relay_subset is None:
@@ -736,7 +747,6 @@ def write_misc(
         template_vars.update(authorities_data)
     
     template_render = template.render(**template_vars)
-    output = os.path.join(relay_set.output_dir, path)
     os.makedirs(os.path.dirname(output), exist_ok=True)
     _write_html(output, template_render)
 
@@ -1217,6 +1227,8 @@ def _cleanup_vanity_sort_files(vanity_dir):
     Prevents stale pages when sort modes change (e.g. IPv6 relays removed)
     or an operator loses AROI validation between generations.
     """
+    if os.path.islink(vanity_dir):
+        raise OSError(f"{vanity_dir} is a symbolic link; refusing to clean or write vanity pages through it")
     if not os.path.isdir(vanity_dir):
         return
     for filename in os.listdir(vanity_dir):

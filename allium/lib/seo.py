@@ -233,6 +233,8 @@ def map_html_files(function, html_paths, chunksize):
 def _rewrite_html_file(html_path):
     """Rewrite one HTML file and return changed-file and changed-link counts."""
     path = Path(html_path)
+    if path.is_symlink():
+        raise OSError(f"{path} is a symbolic link; refusing to read or rewrite its target")
     original = path.read_text(encoding="utf-8")
     rewritten, changed_links = rewrite_internal_links(original)
     if rewritten == original:

@@ -195,6 +195,10 @@ def generate_site(relay_set, args, progress_logger):
         args: argparse namespace with output_dir, progress, etc.
         progress_logger: ProgressLogger instance for consistent progress tracking
     """
+    misc_dir = os.path.join(args.output_dir, "misc")
+    if os.path.islink(misc_dir):
+        raise OSError(f"{misc_dir} is a symbolic link; refusing to clean or write pages through it")
+
     # Path to the allium package directory (where static/ and templates/ live)
     allium_pkg_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     
@@ -397,15 +401,24 @@ def _sync_static_files(src_dir, dst_dir):
     can still diverge after checkout or archive extraction).  Returns
     (copied, skipped) counts.
     """
+    if os.path.islink(dst_dir):
+        raise OSError(f"{dst_dir} is a symbolic link; refusing to write static files through it")
+    # filecmp caches even deep comparisons by size/mtime. Reused processes
+    # must reread files after a checkout that preserved those metadata fields.
+    filecmp.clear_cache()
     copied = skipped = 0
     for dirpath, _dirnames, filenames in os.walk(src_dir):
         rel_dir = os.path.relpath(dirpath, src_dir)
         dst_subdir = os.path.join(dst_dir, rel_dir)
+        if os.path.islink(dst_subdir):
+            raise OSError(f"{dst_subdir} is a symbolic link; refusing to write static files through it")
         os.makedirs(dst_subdir, exist_ok=True)
 
         for fname in filenames:
             src_file = os.path.join(dirpath, fname)
             dst_file = os.path.join(dst_subdir, fname)
+            if os.path.islink(dst_file):
+                raise OSError(f"{dst_file} is a symbolic link; refusing to overwrite its target")
 
             if os.path.isfile(dst_file):
                 src_stat = os.stat(src_file)

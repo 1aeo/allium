@@ -1,6 +1,7 @@
 """Onionoo history series for the relay and operator charts."""
 
 import functools
+import math
 from bisect import bisect_left
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -42,6 +43,39 @@ def _slots(first, interval, count):
     return tuple(first + i * step for i in range(count)) if first else ()
 
 
+def _point_scale(block, scale, factor):
+    """Finite, non-negative conversion scale, or None for malformed history metadata."""
+    value = factor if block.get("factor") is None else block["factor"]
+    if isinstance(value, bool):
+        return None
+    try:
+        combined = scale * float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return combined if math.isfinite(combined) and combined >= 0 else None
+
+
+def _iter_points(block, scale=1.0, since=None, factor=1.0, slot_slice=None):
+    """Yield finite numeric slots lazily, sharing validation with interval voting."""
+    block = block or {}
+    values = block.get("values") or ()
+    times = _slots(parse_onionoo_timestamp(block.get("first")), int(block.get("interval") or 0), len(values))
+    scale = _point_scale(block, scale, factor)
+    if scale is None:
+        return
+    if slot_slice is None:
+        slot_slice = slice(bisect_left(times, since) if since else 0, None)
+    for stamp, value in zip(times[slot_slice], values[slot_slice]):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        try:
+            scaled = value * scale
+        except OverflowError:
+            continue
+        if math.isfinite(scaled):
+            yield stamp, scaled
+
+
 def points(block, scale=1.0, since=None, factor=1.0):
     """``{timestamp: value}`` for the numeric slots of an Onionoo history block from ``since`` on.
 
@@ -49,12 +83,23 @@ def points(block, scale=1.0, since=None, factor=1.0):
     when it has none) and ``scale``: bandwidth blocks then give bytes/s *
     scale, uptime blocks (factor 1/999) fractions.
     """
-    block = block or {}
-    values = block.get("values") or ()
-    times = _slots(parse_onionoo_timestamp(block.get("first")), int(block.get("interval") or 0), len(values))
-    scale *= float(factor if block.get("factor") is None else block["factor"])
-    start = bisect_left(times, since) if since else 0
-    return {t: v * scale for t, v in zip(times[start:], values[start:]) if isinstance(v, (int, float))}
+    return dict(_iter_points(block, scale, since, factor))
+
+
+def _iter_uptime_points(block, key, windows, relay=None, section=None):
+    """Yield the plotted uptime window without retaining every relay's expanded map."""
+    if _point_scale(block or {}, 100.0, DEFAULT_UPTIME_FACTOR) is None:
+        return  # invalid samples must not reappear as synthetic offline padding
+    where = block_window(block or {}, key, windows, relay, section)
+    if where is None:
+        yield from _iter_points(block, 100.0, factor=DEFAULT_UPTIME_FACTOR)
+        return
+    lo, hi, padding, credit = where
+    yield from _iter_points(block, 100.0, factor=DEFAULT_UPTIME_FACTOR, slot_slice=slice(lo, hi))
+    for i, midpoint in enumerate(padding):
+        value = credit * 100.0 if i == 0 else 0.0
+        if math.isfinite(value):
+            yield datetime.fromtimestamp(midpoint, timezone.utc), value
 
 
 def uptime_points(block, key, windows, relay=None, section=None):
@@ -64,16 +109,20 @@ def uptime_points(block, key, windows, relay=None, section=None):
     block's section). An offline relay's history stops at its last consensus, but Onionoo counts the time since
     as down: the first missing slot holds the relay's last hours, the rest are 0%. The whole block when there is
     no window. A block without a ``factor`` is read as the page reads it (``DEFAULT_UPTIME_FACTOR``)."""
-    drawn = points(block, 100.0, factor=DEFAULT_UPTIME_FACTOR)
-    where = block_window(block or {}, key, windows, relay, section)
-    if where is None:
-        return drawn
-    lo, hi, padding, credit = where
-    kept = _slots(parse_onionoo_timestamp(block.get("first")), int(block["interval"]), len(block["values"]))[lo:hi]
-    drawn = {t: drawn[t] for t in kept if t in drawn}
-    for i, midpoint in enumerate(padding):
-        drawn[datetime.fromtimestamp(midpoint, timezone.utc)] = credit * 100.0 if i == 0 else 0.0
-    return drawn
+    return dict(_iter_uptime_points(block, key, windows, relay, section))
+
+
+def _has_common_point(left, right):
+    """Whether two ordered point iterators share a timestamp; stop at the first match."""
+    a, b = next(left, None), next(right, None)
+    while a is not None and b is not None:
+        if a[0] == b[0]:
+            return True
+        if a[0] < b[0]:
+            a = next(left, None)
+        else:
+            b = next(right, None)
+    return False
 
 
 def _aligned(write, read, interval):
@@ -202,10 +251,17 @@ def operator_throughput(members, bandwidth_map, key, since=None, until_slowest=T
                 continue
             try:
                 step = int(write.get("interval") or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue  # try the next shorter period; a bad block must not drop the other members
-            if step <= 0:
-                continue  # not a slot size; a shorter history of this relay may still be
+            if (isinstance(write.get("interval"), bool) or isinstance(read.get("interval"), bool)
+                    or step <= 0 or write.get("interval") != step):
+                continue  # not an integral slot size; a shorter history of this relay may still be
+            try:
+                usable = _has_common_point(*(_iter_points(block, MBIT, since) for block in (write, read)))
+            except Exception:  # noqa: BLE001 -- try a shorter usable period for this relay
+                continue
+            if not usable:
+                continue  # an empty or corrupt block must not vote the interval
             histories.append((k == key, step, write, read, relay))
             break
     own = Counter(step for native, step, *_rest in histories if native)
@@ -221,7 +277,7 @@ def operator_throughput(members, bandwidth_map, key, since=None, until_slowest=T
             continue  # off this period's grid, and not a census member
         try:
             wpts, rpts = (points(block, MBIT, since) for block in (wblock, rblock))
-        except Exception:  # noqa: BLE001 -- one malformed history must not drop the whole sum
+        except Exception:  # noqa: BLE001 -- a later malformed slot must not drop the whole sum
             continue
         if ratios is not None and native:
             ratio = _census_ratio(wpts, rpts)
@@ -330,16 +386,23 @@ def network_uptime(relays, uptime_map, key, windows):
         section = uptime_section(uptime_map, relay["fingerprint"])
         block = _mapping(section.get(key))
         values = block.get("values")
-        # A list of nulls or strings has a length but no samples, so it must not cast the interval vote.
+        # Nulls, booleans and non-finite values must not cast the interval vote.
         if not isinstance(values, (list, tuple)) or len(values) < 2 or not any(
-                isinstance(value, (int, float)) for value in values):
+                isinstance(value, (int, float)) and not isinstance(value, bool)
+                and value == value and value not in (float("inf"), float("-inf")) for value in values):
             continue
         try:
             step = int(block.get("interval") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue  # a block that is not Onionoo's; it must not become the period's interval
-        if step <= 0 or block.get("interval") != step:
+        if isinstance(block.get("interval"), bool) or step <= 0 or block.get("interval") != step:
             continue  # int(1.5) is 1; a fraction must not vote as a one-second sample
+        try:
+            first_point = next(_iter_uptime_points(block, key, windows, relay, section), None)
+        except Exception:  # noqa: BLE001 -- one malformed history must not choose the network's interval
+            continue
+        if first_point is None:
+            continue
         intervals[step] += 1
         rows.append((step, relay, section, block))
     if not intervals:
@@ -351,7 +414,7 @@ def network_uptime(relays, uptime_map, key, windows):
             continue
         try:
             drawn = uptime_points(block, key, windows, relay, section)
-        except Exception:  # noqa: BLE001 -- one malformed history must not drop the network chart
+        except Exception:  # noqa: BLE001 -- a later malformed slot must not drop the network chart
             continue
         for stamp, value in drawn.items():
             totals[stamp] = totals.get(stamp, 0.0) + value

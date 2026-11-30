@@ -2,6 +2,8 @@
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from allium.lib.charts.pressure import directory_chart, guard_chart, hsdir_chart, overload_chart
 from allium.lib.charts.svg import GREEN, ORANGE, RED
 from allium.lib.pressure_history import latest_value, series_latest
@@ -29,6 +31,24 @@ def _document():
             "directory_sealed": True,
         }
     return document
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), True, 10 ** 400, "bad"])
+def test_invalid_cached_band_edge_is_treated_as_missing(invalid):
+    document = _document()
+    document["bands"]["directory"]["p90"] = invalid
+    missing = _document()
+    missing["bands"]["directory"]["p90"] = None
+    assert directory_chart(document, "1m").document() == directory_chart(missing, "1m").document()
+
+
+@pytest.mark.parametrize("band", [[], "bad", {"p10": 7000, "p90": 5000}])
+def test_malformed_or_reversed_band_does_not_drop_the_chart(band):
+    document = _document()
+    document["bands"]["guard"] = band
+    missing = _document()
+    missing["bands"]["guard"] = {}
+    assert guard_chart(document, "1m").document() == guard_chart(missing, "1m").document()
 
 
 def test_overload_chart_names_the_percentile_band_and_has_no_release_mark():

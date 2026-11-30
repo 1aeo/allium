@@ -8,6 +8,8 @@ import os
 import re
 import shutil
 import time
+import uuid
+from ..file_io_utils import atomic_file
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
@@ -376,6 +378,7 @@ class ChartWriter(object):
             # are part of each file's key instead, so builds with other options do not delete this folder
             # under each other (sweep() still drops the charts this build did not use).
             self.cache = os.path.join(self.cache_root, hashlib.blake2b(raster.VERSION, digest_size=8).hexdigest())
+            _refuse_symlink(self.cache)
             os.makedirs(self.cache, exist_ok=True)
             self._drop_versions(keep=self.cache)
         self.relays = relay_set.json["relays"]
@@ -410,7 +413,7 @@ class ChartWriter(object):
             return 0
         os.makedirs(directory, exist_ok=True)  # a charts/ folder only for a relay or operator with a chart
         if not self.raster:
-            with open(path, "wb") as handle:
+            with atomic_file(path, "wb") as handle:
                 handle.write(text)
             return svg.height
         try:
@@ -424,27 +427,36 @@ class ChartWriter(object):
         # Keyed on what cairo replays, by value (marshal format 2 has no identity-based references).
         drawing = marshal.dumps((self.scale, self.colors, svg.width, svg.height, svg.ops), 2)
         cached = os.path.join(self.cache, hashlib.blake2b(drawing, digest_size=16).hexdigest() + ".png")
+        _refuse_symlink(cached)
         try:  # a hit: mark it used for sweep() in the access time, keep the modification time
             os.utime(cached, ns=(time.time_ns(), os.stat(cached).st_mtime_ns))
         except FileNotFoundError:
-            data, partial = self.raster.png(svg, self.scale, self.colors), "%s.%d" % (cached, os.getpid())
-            with open(partial, "wb") as handle:
+            data = self.raster.png(svg, self.scale, self.colors)
+            with atomic_file(cached, "wb") as handle:
                 handle.write(data)
-            os.replace(partial, cached)
-        # A page written again (e.g. by the sequential retry after a worker died) finds its old link here:
-        # remove it, never write through it into a cache file.
+        # Publish a complete replacement, retaining the previous page's chart
+        # if linking, copying, or replacing fails. Never write through its old
+        # hardlink into the cache.
+        temporary = os.path.join(os.path.dirname(path), ".%s.%s.tmp" % (os.path.basename(path), uuid.uuid4().hex))
         try:
-            os.unlink(path)
-        except FileNotFoundError:
-            pass
-        try:
-            os.link(cached, path)
+            os.link(cached, temporary)
         except OSError as error:  # e.g. the output is on another filesystem
             if error.errno == errno.EXDEV and not ChartWriter._copy_warned:
                 ChartWriter._copy_warned = True
                 logger.warning("--out is not on the filesystem of %s: copying every PNG chart (~3.6 GB at the "
                                "defaults) instead of linking it; build next to it to save that", self.cache_root)
-            shutil.copy2(cached, path)
+            with open(cached, "rb") as source, atomic_file(path, "wb") as target:
+                shutil.copyfileobj(source, target)
+                target.flush()
+                shutil.copystat(cached, target.name)
+        else:
+            try:
+                os.replace(temporary, path)
+            finally:
+                try:
+                    os.unlink(temporary)
+                except FileNotFoundError:
+                    pass
 
     def _drop_versions(self, keep=None):
         """Delete the cache's drawing-version folders but ``keep``; nothing else under ``cache_root``."""

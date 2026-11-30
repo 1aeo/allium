@@ -12,14 +12,54 @@ This module provides:
 
 import hashlib
 import json
+import os
 import re
+import stat
 import time
+import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
 from .error_handlers import handle_file_io_errors, handle_json_errors
 
 
 _WRITE_SLICE_CHARS = 1 << 24
+
+
+@contextmanager
+def atomic_file(path, mode="w", encoding="utf-8"):
+    """Write a text (w) or binary (wb) replacement, publishing only on success.
+
+    The parent directory must exist. Each writer exclusively creates its own
+    temporary file beside the destination, with the normal process umask.
+    Existing regular-file permissions are retained; replacing a destination
+    symlink replaces the link itself and never writes through its target.
+    """
+    if mode not in ("w", "wb"):
+        raise ValueError("atomic_file supports only 'w' and 'wb' modes")
+    path = Path(path)
+    try:
+        target_mode = path.lstat().st_mode
+        target_mode = stat.S_IMODE(target_mode) if stat.S_ISREG(target_mode) else None
+    except FileNotFoundError:
+        target_mode = None
+    temporary = None
+    try:
+        with open(
+            path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp"),
+            "x" if mode == "w" else "xb", encoding=encoding if mode == "w" else None,
+            opener=lambda name, flags: os.open(name, flags, target_mode if target_mode is not None else 0o666),
+        ) as handle:
+            temporary = Path(handle.name)
+            if target_mode is not None:
+                temporary.chmod(target_mode)
+            yield handle
+        temporary.replace(path)
+    finally:
+        # Assigned only after exclusive creation succeeds: never remove a
+        # pre-existing file if the randomly chosen name happens to collide.
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 class FileIOManager:
@@ -116,13 +156,10 @@ class FileIOManager:
         # the temp file also leaves no partial file on failure.
         serialized = json.dumps(data, indent=indent, sort_keys=sort_keys,
                                 separators=(",", ":") if indent is None else None)
-        # Atomic write: a crash mid-dump must not corrupt the existing file
-        tmp_path = file_path.with_suffix(file_path.suffix + ".tmp")
-        with open(tmp_path, "w", encoding=encoding) as f:
+        with atomic_file(file_path, encoding=encoding) as f:
             # Slices keep the encoded copy small (the uptime cache is ~240MB)
             for start in range(0, len(serialized), _WRITE_SLICE_CHARS):
                 f.write(serialized[start:start + _WRITE_SLICE_CHARS])
-        tmp_path.replace(file_path)
         return True
     
 

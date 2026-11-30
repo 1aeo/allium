@@ -222,7 +222,7 @@ class TestHttpErrorCacheKeys(unittest.TestCase):
             with patch.object(workers, "_cache_manager", cm), \
                  patch.object(workers, "_save_state", lambda: True), \
                  patch.object(workers, "_fetch_url_with_total_timeout",
-                              return_value=b'{"relays": []}'), \
+                              return_value=b'{"relays": [], "relays_published": "2026-11-30 00:00:00"}'), \
                  patch.object(workers, "_save_cache",
                               side_effect=RuntimeError("boom")):
                 out = workers.fetch_onionoo_details(
@@ -242,7 +242,7 @@ class TestHttpErrorCacheKeys(unittest.TestCase):
             with patch.object(workers, "_cache_manager", cm), \
                  patch.object(workers, "_save_state", lambda: True), \
                  patch.object(workers, "_fetch_url_with_total_timeout",
-                              return_value=b'{"relays": []}'), \
+                              return_value=b'{"relays": [], "relays_published": "2026-11-30 00:00:00"}'), \
                  patch.object(workers, "_save_cache",
                               side_effect=RuntimeError("boom")):
                 out = workers.fetch_onionoo_uptime(

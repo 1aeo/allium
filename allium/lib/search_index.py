@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from .ip_utils import safe_parse_ip_address as _safe_parse_ip_address
 from .string_utils import is_valid_aroi
 from .aroi_validation import get_v3_search_index_thresholds
+from .file_io_utils import atomic_file
 
 
 # =============================================================================
@@ -454,17 +455,8 @@ def generate_search_index(
     }
 
     # Write minified JSON (atomic write pattern for safety)
-    temp_path = output_path + '.tmp'
-    try:
-        with open(temp_path, 'w', encoding='utf-8') as f:
-            json.dump(index, f, separators=(',', ':'), ensure_ascii=False)
-        # Atomic rename
-        os.replace(temp_path, output_path)
-    except Exception:
-        # Clean up temp file on error
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        raise
+    with atomic_file(output_path) as f:
+        json.dump(index, f, separators=(',', ':'), ensure_ascii=False)
 
     file_size = os.path.getsize(output_path)
 

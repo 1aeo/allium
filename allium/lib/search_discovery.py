@@ -2,10 +2,12 @@
 
 from html.parser import HTMLParser
 from pathlib import Path
+import re
 from urllib.parse import quote, urljoin, urlsplit
 import xml.etree.ElementTree as ET
 
 from .seo import map_html_files, public_base_url as normalize_public_base_url
+from .file_io_utils import atomic_file
 
 
 SITEMAP_NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9"
@@ -16,6 +18,7 @@ MAX_BYTES_PER_SITEMAP = 52_428_800
 MAX_HEAD_CHARS = 262_144
 # Generated heads are a few KB: read this much first, the rest only if needed
 _HEAD_PROBE_CHARS = 16_384
+_HEAD_END = re.compile(r"</head>", re.IGNORECASE)
 
 ET.register_namespace("", SITEMAP_NAMESPACE)
 
@@ -66,16 +69,16 @@ def _head_signals(html_path):
     complete ``<head>`` occurs within the first MAX_HEAD_CHARS characters."""
     with open(html_path, encoding="utf-8") as handle:
         head = handle.read(_HEAD_PROBE_CHARS)
-        head_end = head.lower().find("</head>")
-        # Same result as one MAX_HEAD_CHARS read. Read on when there is no match,
-        # or when lower() lengthened the text ("İ") so the match ends past the probe.
-        if head_end < 0 or head_end + len("</head>") > len(head):
+        head_end = _HEAD_END.search(head)
+        # Match against the original text: Unicode lowercasing can change its
+        # length, and indexes in that copy could include signals from the body.
+        if head_end is None:
             head += handle.read(MAX_HEAD_CHARS - len(head))
-            head_end = head.lower().find("</head>")
-    if head_end < 0:
+            head_end = _HEAD_END.search(head)
+    if head_end is None:
         return None
     parser = _HeadSignalsParser()
-    parser.feed(head[:head_end + len("</head>")])
+    parser.feed(head[:head_end.end()])
     return parser.canonicals, parser.noindex
 
 
@@ -130,7 +133,10 @@ def _canonical_urls_from_html(output_path, base_url):
 
 
 def _write_xml(root, destination):
-    Path(destination).write_bytes(_serialize_xml(root))
+    if Path(destination).is_symlink():
+        raise OSError(f"{destination} is a symbolic link; refusing to overwrite its target")
+    with atomic_file(destination, "wb") as handle:
+        handle.write(_serialize_xml(root))
 
 
 def _serialize_xml(root):
@@ -244,7 +250,11 @@ def generate_search_discovery(output_dir, base_url):
         "Allow: /\n"
         f"Sitemap: {public_base_url}/sitemap.xml\n"
     )
-    (output_path / "robots.txt").write_text(robots, encoding="utf-8")
+    robots_path = output_path / "robots.txt"
+    if robots_path.is_symlink():
+        raise OSError(f"{robots_path} is a symbolic link; refusing to overwrite its target")
+    with atomic_file(robots_path) as handle:
+        handle.write(robots)
     return {
         "generated": True,
         "url_count": len(urls),

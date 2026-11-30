@@ -6,6 +6,7 @@ to avoid duplication between aroileaders.py and relays.py.
 """
 
 import calendar
+import math
 import statistics
 from datetime import datetime, timezone
 from itertools import accumulate
@@ -93,7 +94,7 @@ def _compute_uptime_percentage_and_datapoints(uptime_values, factor=None, padded
     for v in uptime_values:
         if v is None:
             continue
-        if isinstance(v, (int, float)) and 0 <= v <= 999:
+        if not isinstance(v, bool) and isinstance(v, (int, float)) and 0 <= v <= 999:
             total += v
             count += 1
     
@@ -103,6 +104,13 @@ def _compute_uptime_percentage_and_datapoints(uptime_values, factor=None, padded
     
     if factor is None:
         factor = DEFAULT_UPTIME_FACTOR
+    if isinstance(factor, bool) or not isinstance(factor, (int, float)):
+        return 0.0, count
+    try:
+        if not math.isfinite(factor) or factor < 0:
+            return 0.0, count
+    except OverflowError:
+        return 0.0, count
     # factor * 999.0 is exactly 1.0 for factor 1/999, so those blocks keep
     # their figures bit for bit (UP x% truncates: 57.99999 would show 57%).
     percentage = (total / (count + padded)) * (100.0 / 999.0) * (factor * 999.0)
@@ -110,10 +118,10 @@ def _compute_uptime_percentage_and_datapoints(uptime_values, factor=None, padded
         percentage += credit * 100.0 / (count + padded)
     
     # Exclude essentially offline relays (≤1% uptime)
-    if percentage <= 1.0:
+    if not math.isfinite(percentage) or percentage <= 1.0 or percentage > 100.0 + 1e-9:
         return 0.0, count
     
-    return percentage, count
+    return min(percentage, 100.0), count
 
 
 def _network_null_slots(blocks, start, end, step):

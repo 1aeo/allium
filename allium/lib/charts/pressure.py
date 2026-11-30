@@ -6,7 +6,7 @@ The usual range is the frozen May 2025–May 2026 p10–p90 on every period.
 from datetime import datetime, timedelta, timezone
 
 from ..pressure_history import (
-    HIGH_SHARE, guard_below_since, hsdir_noise, series_latest, series_window, status_since,
+    HIGH_SHARE, _finite_number, guard_below_since, hsdir_noise, series_latest, series_window, status_since,
 )
 from .render import CREDIT, LEFT, PLOT_WIDTH, WIDTH, _header
 from .series import PERIOD_SPAN
@@ -103,8 +103,12 @@ def _overload_color(value, p90):
 
 
 def _band(document, key):
-    band = (document.get("bands") or {}).get(key) or {}
-    return band.get("p10"), band.get("p90")
+    bands = document.get("bands")
+    band = bands.get(key) if isinstance(bands, dict) else None
+    if not isinstance(band, dict):
+        return None, None
+    low, high = (_finite_number(band.get(edge)) for edge in ("p10", "p90"))
+    return (None, None) if low is not None and high is not None and low > high else (low, high)
 
 
 def _panel(svg, clip_id, y, stamps, yhi, ticks, ylabel, yfmt, period, height=200):

@@ -132,6 +132,60 @@ def test_validate_url_arguments_allows_omitted_base_url():
     module.validate_url_arguments(argparse.Namespace())
 
 
+@pytest.mark.parametrize('url', [
+    'https:/missing-host', 'http:', 'https://', 'https://[invalid',
+    'https://example.com:not-a-port', 'https://example.com:65536', 'https://example.com:0',
+])
+@pytest.mark.parametrize('field', ['base_url', 'onionoo_details_url'])
+def test_malformed_http_urls_fail_before_fetching(url, field, capsys):
+    module = _load_allium_cli_module()
+    with pytest.raises(SystemExit) as exited:
+        module.validate_url_arguments(argparse.Namespace(**{field: url}))
+    assert exited.value.code == 1
+    assert '--' + field.replace('_', '-') in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('url', [
+    'https://metrics.example/?token=x', 'https://metrics.example/#relay',
+    'https://user:password@metrics.example', '/metrics?token=x', '/metrics#relay',
+])
+def test_invalid_public_base_fails_before_generation(url, capsys):
+    module = _load_allium_cli_module()
+    with pytest.raises(SystemExit) as exited:
+        module.validate_url_arguments(argparse.Namespace(base_url=url))
+    assert exited.value.code == 1
+    assert '--base-url' in capsys.readouterr().out
+
+
+def test_api_query_parameters_remain_supported():
+    module = _load_allium_cli_module()
+    module.validate_url_arguments(argparse.Namespace(onionoo_details_url='https://onionoo.example/details?limit=10'))
+
+
+@pytest.mark.skipif(hasattr(os, 'geteuid') and os.geteuid() == 0, reason='root bypasses directory permissions')
+def test_existing_unwritable_output_directory_fails_before_processing(tmp_path, capsys):
+    module = _load_allium_cli_module()
+    output = tmp_path / 'readonly'
+    output.mkdir()
+    output.chmod(0o500)
+    try:
+        with pytest.raises(SystemExit) as exited:
+            module.ensure_output_directory(str(output))
+        assert exited.value.code == 1
+        assert 'Permission denied' in capsys.readouterr().out
+        assert not list(output.iterdir())
+    finally:
+        output.chmod(0o700)
+
+
+def test_output_write_probe_leaves_no_artifact(tmp_path):
+    module = _load_allium_cli_module()
+    output = tmp_path / 'new-output'
+    module.ensure_output_directory(str(output))
+    assert output.is_dir()
+    assert not list(output.iterdir())
+
+
 def test_validate_url_arguments_rejects_scheme_relative_base_url(capsys):
     """Scheme-relative URLs must be rejected."""
     module = _load_allium_cli_module()

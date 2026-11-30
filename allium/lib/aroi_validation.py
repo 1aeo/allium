@@ -15,6 +15,7 @@ https://nusenu.github.io/ContactInfo-Information-Sharing-Specification/
 """
 
 import logging
+import math
 import re
 from collections import defaultdict
 from typing import Dict, Optional, List, Tuple
@@ -439,6 +440,18 @@ def classify_v3_tier(v3_relay_count: int, total_relay_count: int) -> str:
 def _calc_percentage(count: int, total: int) -> float:
     """Calculate percentage safely."""
     return (count / total * 100) if total > 0 else 0.0
+
+
+def _stat_number(value, default=0, integer=False):
+    """Read a finite non-negative optional statistic without changing valid numeric types."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    try:
+        if math.isfinite(value) and value >= 0 and (not integer or value == int(value)):
+            return value
+    except OverflowError:
+        pass
+    return default
 
 
 # Pre-compiled regexes for AROI-field detection. Module-level so v2- and
@@ -1266,13 +1279,16 @@ def calculate_aroi_validation_metrics(
     # (dns_rsa + uri_rsa for v2; dns_familyid_ed25519 + uri_familyid_ed25519
     # for v3). Loop over PROOF_TYPE_STAT_KEYS so adding a future proof
     # type is one constant line, not 3 lines of extraction per type.
-    proof_types = statistics.get('proof_types', {})
+    proof_types = statistics.get('proof_types')
+    if not isinstance(proof_types, dict):
+        proof_types = {}
     for stat_key in PROOF_TYPE_STAT_KEYS:
-        type_stats = proof_types.get(stat_key, {})
-        metrics[f'{stat_key}_total'] = type_stats.get('total', 0)
-        metrics[f'{stat_key}_valid'] = type_stats.get('valid', 0)
-        metrics[f'{stat_key}_success_rate'] = type_stats.get(
-            'success_rate', 0.0)
+        type_stats = proof_types.get(stat_key)
+        if not isinstance(type_stats, dict):
+            continue
+        metrics[f'{stat_key}_total'] = _stat_number(type_stats.get('total'), integer=True)
+        metrics[f'{stat_key}_valid'] = _stat_number(type_stats.get('valid'), integer=True)
+        metrics[f'{stat_key}_success_rate'] = _stat_number(type_stats.get('success_rate'), 0.0)
 
     # Aggregate v2/v3 totals from the per-proof-type values just extracted.
     # This is what the dashboard's "v2 success rate" / "v3 success rate"
@@ -1294,19 +1310,16 @@ def calculate_aroi_validation_metrics(
     metrics['v3_success_rate'] = _calc_percentage(
         metrics['v3_valid'], metrics['v3_total'])
 
-    # ciissversion adoption — passthrough of upstream stats when present.
+    # ciissversion adoption — keep valid upstream counts when present.
     # ciissversion_declared: what relays declared in ContactInfo.
     # ciissversion_validated: what the validator actually processed.
-    metrics['ciissversion_declared'] = statistics.get(
-        'ciissversion_declared', {}) or {}
-    metrics['ciissversion_validated'] = statistics.get(
-        'ciissversion_validated', {}) or {}
-
     # v3 failure categories — already aggregated by upstream into 13
-    # canonical categories. Pass through directly so the dashboard's
-    # error-rollup table reads them without re-deriving.
-    metrics['v3_failure_categories'] = statistics.get(
-        'v3_failure_categories', {}) or {}
+    # canonical categories. Malformed optional counts cannot reach arithmetic
+    # or sorting in the dashboard's error-rollup tables.
+    for key in ('ciissversion_declared', 'ciissversion_validated', 'v3_failure_categories'):
+        counts = statistics.get(key)
+        metrics[key] = ({name: _stat_number(count, integer=True) for name, count in counts.items()}
+                        if isinstance(counts, dict) else {})
 
     # A.8 build-time observability: warn once when upstream reports an
     # error_category we don't have a V3_CATEGORY_LABELS entry for.
@@ -1468,8 +1481,7 @@ def calculate_aroi_validation_metrics(
             total_aroi_valid / total_aroi_attempts * 100)
     else:
         # Use metadata success rate if available
-        metrics['aroi_validation_success_rate'] = metadata.get(
-            'success_rate', 0.0)
+        metrics['aroi_validation_success_rate'] = _stat_number(metadata.get('success_rate'), 0.0)
 
     # Calculate operator-level metrics (if requested)
     if calculate_operator_metrics:

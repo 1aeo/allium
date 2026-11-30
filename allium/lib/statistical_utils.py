@@ -79,6 +79,8 @@ class StatisticalUtils:
         
         # Sort data for percentile calculations
         sorted_data = sorted(data)
+        if len(sorted_data) == 1:
+            return {f'{p}th': sorted_data[0] for p in percentile_list}
         
         try:
             # Use Python 3.8+ statistics.quantiles when available
@@ -86,8 +88,14 @@ class StatisticalUtils:
                 quantile_values = statistics.quantiles(sorted_data, n=100, method='inclusive')
                 percentiles = {}
                 for p in percentile_list:
-                    if p == 50:
+                    if p == 0:
+                        percentiles[f'{p}th'] = sorted_data[0]
+                    elif p == 100:
+                        percentiles[f'{p}th'] = sorted_data[-1]
+                    elif p == 50:
                         percentiles[f'{p}th'] = statistics.median(sorted_data)
+                    elif not isinstance(p, int):
+                        percentiles[f'{p}th'] = StatisticalUtils.calculate_percentile(sorted_data, p)
                     else:
                         # Convert percentile to quantile index (1-based to 0-based)
                         idx = max(0, min(98, p - 1))

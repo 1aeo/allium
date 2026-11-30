@@ -12,6 +12,7 @@ directory requests. Tor Metrics publishes that outbound total as ``dirwrite``.
 
 import json
 import lzma
+import math
 import os
 import re
 import shutil
@@ -118,9 +119,19 @@ def save_descriptor_files(files, cache_dir=None):
     _save("files", files, cache_dir)
 
 
+def _finite_number(value):
+    """A finite chartable number, preserving valid integer/float types, or None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        return value if math.isfinite(value) else None
+    except OverflowError:
+        return None
+
+
 def percentile(values, fraction):
     """Linear percentile, rank ``(n - 1) * fraction``."""
-    ordered = sorted(value for value in values if value is not None)
+    ordered = sorted(number for value in values if (number := _finite_number(value)) is not None)
     if not ordered:
         return None
     rank = (len(ordered) - 1) * fraction
@@ -175,15 +186,23 @@ def _utc(now):
 
 
 def _day_row(document, day):
-    return document["days"].setdefault(day.isoformat(), {})
+    key = day.isoformat()
+    if not isinstance(document["days"].get(key), dict):
+        document["days"][key] = {}
+    return document["days"][key]
 
 
 def _dated_rows(document):
     days = document.get("days") if isinstance(document.get("days"), dict) else {}
+    rows = {}
     for key in sorted(day_key for day_key in days if isinstance(day_key, str)):
         day = _as_day(key)
         if day is not None and isinstance(days[key], dict):
-            yield day, days[key]
+            if day not in rows or key == day.isoformat():
+                rows[day] = days[key]
+    # Unpadded dates are accepted by _day. Use calendar order and prefer a
+    # canonical key when aliases name the same day, in every history consumer.
+    yield from sorted(rows.items())
 
 
 def _call(action, attempts=4):
@@ -273,7 +292,9 @@ def parse_dirbytes(text):
         if day is None or len(parts) <= index:
             continue
         try:
-            found[day] = float(parts[index])
+            value = _finite_number(float(parts[index]))
+            if value is not None:
+                found[day] = value
         except ValueError:
             continue
     return found
@@ -386,7 +407,7 @@ def seal_before(now):
 
 def _sealed(document, day):
     row = document["days"].get(day.isoformat())
-    return bool(row and row.get("overload_sealed"))
+    return isinstance(row, dict) and bool(row.get("overload_sealed"))
 
 
 def _merge_fingerprints(combined, day, fingerprints):
@@ -443,7 +464,7 @@ def _rounded(value, digits):
 
 
 def _band_values(window, accept):
-    return [value for _day_value, row in window if (value := accept(row)) is not None and isinstance(value, (int, float))]
+    return [value for _day_value, row in window if (value := _finite_number(accept(row))) is not None]
 
 
 def freeze_bands(document):
@@ -869,9 +890,9 @@ def _thin_sealed_months(document):
 def _publisher_points(rows):
     points = []
     for day, row in rows:
-        pubs = row.get("overload_publishers")
-        share = row.get("overload_share")
-        if isinstance(pubs, int) and pubs > 0 and isinstance(share, (int, float)):
+        pubs = _finite_number(row.get("overload_publishers"))
+        share = _finite_number(row.get("overload_share"))
+        if isinstance(pubs, int) and pubs > 0 and share is not None:
             points.append((day, pubs))
     return points
 
@@ -904,10 +925,11 @@ def partial_overload_days(document):
 
 def _plotted_value(day, row, field, flags, partial):
     """The plotted number, or None when this day is a gap for ``field``."""
+    if not isinstance(row, dict):
+        return None
     if (field == "overload_share" and day in partial) or (flags and row.get("flags_ok") is False):
         return None
-    value = row.get(field)
-    return value if isinstance(value, (int, float)) else None
+    return _finite_number(row.get(field))
 
 
 _PRESSURE_FIELDS = (
@@ -955,9 +977,10 @@ def series_window(document, field, end, period, flags=False, partial=None):
     elif partial is None:
         partial = partial_overload_days(document)
     cursor = last - WINDOW[period] + timedelta(days=1)
+    rows = dict(_dated_rows(document))
     stamps, values = [], []
     while cursor <= last:
-        row = document["days"].get(cursor.isoformat()) or {}
+        row = rows.get(cursor) or {}
         value = _plotted_value(cursor, row, field, flags, partial)
         stamps.append(_stamp(cursor))
         values.append(value)

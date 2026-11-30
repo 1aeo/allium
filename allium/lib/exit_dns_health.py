@@ -112,6 +112,50 @@ def _as_percent(value) -> Optional[float]:
     return min(number, 100.0) if number is not None else None
 
 
+def _mapping(value):
+    """Optional JSON objects are empty when a source sends null or another type."""
+    return value if isinstance(value, dict) else {}
+
+
+def normalize_dns_metadata(metadata):
+    """Keep valid metadata numbers unchanged; replace unusable aggregate fields with zero.
+
+    The dashboard and exporter do arithmetic before formatting, so malformed
+    counts and timing objects must be handled before either consumer sees them.
+    """
+    metadata = _mapping(metadata)
+    normalized = dict(metadata)
+    for key in (*_META_INT_FIELDS, *_CIRCUIT_FIELDS):
+        value = metadata.get(key, 0)
+        normalized[key] = value if _as_count(value) is not None else 0
+    for key in _META_FLOAT_FIELDS:
+        value = metadata.get(key, 0.0)
+        normalized[key] = value if _as_number(value) is not None else 0.0
+    timing = dict(_mapping(metadata.get('timing')))
+    totals = dict(_mapping(timing.get('total')))
+    for suffix in ('avg', 'p50', 'p95', 'p99', 'min', 'max'):
+        key = f'{suffix}_ms'
+        value = totals.get(key, 0)
+        totals[key] = value if _as_number(value) is not None else 0
+    timing['total'] = totals
+    normalized['timing'] = timing
+    return normalized
+
+
+def _cross_validation_instances(value):
+    """Keep usable probe rows and omit timings the relay template cannot render."""
+    instances = {}
+    for name, row in _mapping(value).items():
+        if not isinstance(row, dict):
+            continue
+        row = dict(row)
+        timing = row.get('timing')
+        if timing and (not isinstance(timing, dict) or _as_number(timing.get('total_ms')) is None):
+            row['timing'] = None
+        instances[name] = row
+    return instances
+
+
 def _parse_resolver(resolver) -> Optional[Dict]:
     """
     Validate one result's resolver block; None when absent or not a dict.
@@ -186,20 +230,29 @@ def build_exit_dns_health_map(exit_dns_health_data: Optional[Dict]) -> Dict[str,
         cv = result.get('cv')
         if not isinstance(cv, dict):
             cv = {}
+        timing_ms = _mapping(result.get('timing')).get('total_ms')
+        if _as_number(timing_ms) is None:
+            timing_ms = None
+        first_hop = result.get('first_hop')
+        if not isinstance(first_hop, str):
+            first_hop = None
+        failures = result.get('consecutive_failures', 0)
+        if _as_count(failures) is None:
+            failures = 0
         health_map[str(fp).upper()] = {
             'status': result.get('status', 'unknown'),
             'error': result.get('error'),
-            'consecutive_failures': result.get('consecutive_failures', 0),
-            'timing_ms': (result.get('timing') or {}).get('total_ms'),
+            'consecutive_failures': failures,
+            'timing_ms': timing_ms,
             'query_domain': result.get('query_domain'),
-            'first_hop': result.get('first_hop'),
+            'first_hop': first_hop,
             'exit_address': result.get('exit_address'),
             'resolved_ip': result.get('resolved_ip'),
             'expected_ip': result.get('expected_ip'),
             'cv_instances_success': cv.get('instances_success'),
             'cv_instances_total': cv.get('instances_total'),
             'cv_improved': cv.get('improved', False),
-            'cv_per_instance': cv.get('per_instance', {}),
+            'cv_per_instance': _cross_validation_instances(cv.get('per_instance')),
             'timestamp': result.get('timestamp'),
             'resolver': _parse_resolver(result.get('resolver')),
         }
@@ -305,10 +358,10 @@ def calculate_exit_dns_health_metrics(exit_dns_health_data: Optional[Dict] = Non
 
     if not exit_dns_health_data or not isinstance(exit_dns_health_data, dict):
         return metrics
-    if 'metadata' not in exit_dns_health_data:
+    if not isinstance(exit_dns_health_data.get('metadata'), dict):
         return metrics
 
-    metadata = exit_dns_health_data['metadata']
+    metadata = normalize_dns_metadata(exit_dns_health_data['metadata'])
     from .aroi_validation import _format_timestamp
 
     metrics['exit_dns_health_available'] = True

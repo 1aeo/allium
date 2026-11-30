@@ -243,6 +243,22 @@ def test_head_beyond_the_limit_is_rejected(temp_dir):
         _canonical_urls_from_html(Path(temp_dir), "https://metrics.1aeo.com")
 
 
+@pytest.mark.parametrize("padding", [0, search_discovery._HEAD_PROBE_CHARS])
+def test_unicode_case_expansion_cannot_read_robots_or_canonicals_from_body(tmp_path, padding):
+    # U+0130 lowercases to two code points. Indexes from str.lower() cannot
+    # safely slice the original string at the closing head tag.
+    page = tmp_path / "index.html"
+    page.write_text(
+        '<html><head><title>' + 'x' * padding + '\u0130' * 200 + '</title>'
+        '<link rel="canonical" href="https://metrics.1aeo.com/">'
+        '</HEAD><body><meta name="robots" content="noindex">'
+        '<link rel="canonical" href="https://other.example/">'
+        '</body></html>', encoding="utf-8",
+    )
+
+    assert search_discovery._head_signals(page) == (["https://metrics.1aeo.com/"], False)
+
+
 def test_parallel_head_parsing_matches_sequential(temp_dir, monkeypatch):
     for index in range(12):
         _page(temp_dir, f"p{index:02d}/index.html",
