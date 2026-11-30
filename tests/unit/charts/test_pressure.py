@@ -7,6 +7,19 @@ from allium.lib.charts.svg import GREEN, ORANGE, RED
 from allium.lib.pressure_history import latest_value, series_latest
 
 
+# One publisher census so a share maps to a relay count the axis can check.
+_PUBLISHERS = 10000
+
+
+def _overload_row(share, publishers=_PUBLISHERS):
+    return {
+        "overload_share": share,
+        "overload_publishers": publishers,
+        "overload_overloaded": int(round(publishers * share / 100.0)),
+        "overload_sealed": True,
+    }
+
+
 def _document():
     document = {"days": {}, "bands": {
         "overload": {"p10": 0.3, "p90": 1.9, "n": 300},
@@ -18,30 +31,86 @@ def _document():
     day = datetime(2026, 11, 1, tzinfo=timezone.utc).date()
     for offset in range(10):
         current = day + timedelta(days=offset)
-        document["days"][current.isoformat()] = {
-            "overload_share": 1.0 if offset < 8 else 15.3,
-            "overload_sealed": True,
+        document["days"][current.isoformat()] = _overload_row(1.0 if offset < 8 else 15.3)
+        document["days"][current.isoformat()].update({
             "guard": 6000 if offset < 8 else 3000,
             "hsdir": 5000,
             "running": 9000,
             "flags_ok": True,
             "directory": 4.0 if offset < 8 else 50.0,
             "directory_sealed": True,
-        }
+        })
     return document
+
+
+def _drawn(svg):
+    """Text the chart draws, before SVG turns a double space into a non-breaking space."""
+    return "\n".join(op[3] for op in svg.ops if op[0] == "text")
 
 
 def test_overload_chart_names_the_percentile_band_and_has_no_release_mark():
     svg = overload_chart(_document(), "1m")
-    text = svg.document()
+    text = _drawn(svg)
     assert "Relays Reporting Overload" in text
-    assert "Inside usual range (p10–p90)" in text and "0.3%–1.9%" in text
-    assert "Up to 10% outside usual range" in text
-    assert "More than 10% outside usual range" in text
+    assert "Inside usual range (p10–p90)" in text and "30–190" in text
+    assert "Up to 10%  ·  1,000 relays" in text
+    assert "More than 10%  ·  1,000" in text
+    assert "Share (%)" not in text
+    assert "1,000 · 10%" in text and "1,530 · 15.3%" in text
+    assert "10,000 publishing relays, the median day" in text
     assert "Pressure, not a cause" not in text
     assert "onset" not in text
     assert "0.4.9" not in text
     assert "High since" in text
+
+
+def test_overload_dot_uses_that_days_count_when_the_census_differs():
+    """Ticks use the chart's median publishers. The dot uses the day's own count and share."""
+    document = _document()
+    document["days"]["2026-11-10"].update(_overload_row(20.0, 8000))
+    text = overload_chart(document, "1m").document()
+    assert "1,600 · 20.0%" in text
+    assert "1,000 · 10%" in text
+    assert "2,000 · 20%" in text
+
+
+def test_overload_subtitle_follows_the_count_band():
+    """216 of 12,000 is a 1.8% share, and it is above the 190-relay usual range."""
+    document = _document()
+    document["days"]["2026-11-10"].update(
+        overload_publishers=12000, overload_overloaded=216, overload_share=1.8)
+    text = _drawn(overload_chart(document, "1m"))
+    assert "Elevated since Nov 10" in text
+    assert "Usual since" not in text
+    assert "216 relays (1.8%)" in text
+
+
+def test_overload_status_orders_an_unpadded_day_by_date():
+    """``2026-11-9`` sorts after ``2026-11-10`` as text. The subtitle follows the calendar."""
+    document = _document()
+    document["days"].pop("2026-11-09")
+    document["days"]["2026-11-9"] = _overload_row(15.3)
+    document["days"]["2026-11-10"].update(
+        overload_publishers=12000, overload_overloaded=216, overload_share=1.8)
+    text = _drawn(overload_chart(document, "1m"))
+    assert "Elevated since Nov 10" in text
+    assert "High since" not in text
+
+
+def test_overload_marker_follows_the_count_band_when_the_day_differs():
+    """216 of 12,000 is 1.8% (inside p90) but above the 190-relay usual range, so the dot is orange."""
+    document = _document()
+    document["days"]["2026-11-10"].update(
+        overload_publishers=12000, overload_overloaded=216, overload_share=1.8)
+    svg = overload_chart(document, "1m")
+    assert _dot_color(svg) == ORANGE
+    assert "216 · 1.8%" in _drawn(svg)
+
+    under = _flat("overload_share", 5)
+    under["days"]["2026-11-10"].update(_overload_row(10.625, 8000))
+    drawn = overload_chart(under, "1m")
+    assert _dot_color(drawn) == ORANGE and RED not in _series_colors(drawn)
+    assert "850 · 10.6%" in _drawn(drawn)
 
 
 def test_guard_chart_marks_both_sides_of_the_usual_range():
@@ -64,6 +133,8 @@ def _flat(field, value):
     document = _document()
     for row in document["days"].values():
         row[field] = value
+        if field == "overload_share":
+            row.update(_overload_row(value, row.get("overload_publishers") or _PUBLISHERS))
     return document
 
 
@@ -141,9 +212,9 @@ def test_a_usual_range_past_10_percent_stays_green_inside_it():
     text = svg.document()
     assert _dot_color(svg) == GREEN
     assert RED not in _series_colors(svg) and ORANGE not in _series_colors(svg)
-    assert "Inside usual range (p10–p90)" in text and "8.0%–12.0%" in text
-    assert "Up to 10% outside usual range" not in text
-    assert "More than 10% outside usual range" in text
+    assert "Inside usual range (p10–p90)" in text and "800–1,200" in text
+    assert "Up to 10%" not in text
+    assert "More than 12.0%" in text and "1,200" in text
 
 
 def test_directory_without_a_band_does_not_invent_an_outside_color():
@@ -172,7 +243,8 @@ def test_shared_latest_matches_each_series_and_skips_a_partial_tail():
     assert latest["directory"] == latest_value(document, "directory")
     assert newest == latest["directory"][0]
     assert "through Nov 9" in guard_chart(document, "1m").document()
-    assert "50.0%" not in overload_chart(document, "1m").document()
+    overload = overload_chart(document, "1m").document()
+    assert "50.0%" not in overload and "1,530 · 15.3%" in overload
 
 
 def test_latest_dot_stays_series_color_unless_both_band_edges_exist():

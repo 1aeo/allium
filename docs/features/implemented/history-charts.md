@@ -7,7 +7,7 @@ Build-time charts across four page sets for 1M / 6M / 1Y / 5Y with no JavaScript
 relay throughput (over a write/read strip) and Running-flag uptime, summed
 throughput and operator mean Running-flag uptime on contact pages, whole-network
 throughput and uptime on the Network Health Dashboard, and daily network
-pressure series (overload share, Guard count, HSDir count, and directory bytes
+pressure series (overload relay count, Guard count, HSDir count, and directory bytes
 served) on the Network Pressure page. `allium/lib/charts/svg.py`
 draws each chart as SVG text and records the same drawing calls. Colors and
 type follow the 1aeo.com/blog charts (dark `#1e1e1e` canvas, DejaVu Sans).
@@ -201,10 +201,13 @@ fontconfig's `fc-match` is installed to check.
   against `network_ratio_bands.json`, and plots whole-network mean Running-flag
   uptime with a lower `Relays counted` panel.
 - Network Pressure (`ChartWriter.pressure`, `allium/lib/charts/pressure.py`,
-  `allium/lib/pressure_history.py`) plots daily `overload_share`, `guard` flag
+  `allium/lib/pressure_history.py`) plots the daily overload relay count, `guard` flag
   count, `hsdir` flag count, and `directory` bytes served (`Gbit/s` from Tor
   Metrics `dirwrite`) against frozen May 2025–May 2026 `p10–p90` bands,
-  leaving missing or incomplete days as gaps.
+  leaving missing or incomplete days as gaps. Overload ticks lead with the
+  relay count and follow with that count as a percent of the median publisher
+  count in the period. The colored bands are the frozen share range and the
+  10% line, drawn in relays using that same median.
 
 ## How to Verify
 
