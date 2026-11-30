@@ -223,6 +223,8 @@ EXIT_DNS_HEALTH_TIMEOUT_STALE_CACHE = 120
 COLLECTOR_CACHE_MAX_AGE_HOURS = 1     # Cache older than this is considered stale (1 hour)
 COLLECTOR_TIMEOUT_FRESH_CACHE = 90    # 90 seconds when cache is available (fallback on timeout)
 COLLECTOR_TIMEOUT_STALE_CACHE = 300   # 5 minutes when no cache exists
+# Match the one-hour future clock skew allowed for carried IPv6 tester timestamps.
+COLLECTOR_FUTURE_SKEW_SECONDS = 3600
 
 # COLLECTOR DESCRIPTORS API - Fetches server descriptors for family-cert analysis
 # First run downloads ~30 hourly files (~210MB total), subsequent runs only ~1 new file (~7MB)
@@ -273,7 +275,7 @@ class APIConfig:
 
 
 def _validate_onionoo_document(data) -> bool:
-    """True for an Onionoo response document: a relays_published string and a relays list."""
+    """True for an Onionoo document with a publish time and a list of relay objects."""
     if not isinstance(data, dict):
         return False
     published = data.get("relays_published")
@@ -281,6 +283,9 @@ def _validate_onionoo_document(data) -> bool:
         isinstance(published, str)
         and published != ""
         and isinstance(data.get("relays"), list)
+        and all(isinstance(relay, dict)
+                and isinstance(relay.get('fingerprint'), str)
+                and relay['fingerprint'].strip() for relay in data['relays'])
     )
 
 
@@ -357,7 +362,7 @@ EXIT_DNS_HEALTH_CONFIG = APIConfig(
 
 
 # Use centralized file I/O utilities
-from .file_io_utils import create_cache_manager, create_timestamp_manager
+from .file_io_utils import FileIOManager, create_cache_manager, create_timestamp_manager
 
 # Initialize file managers
 _cache_manager = create_cache_manager(CACHE_DIR)
@@ -415,11 +420,7 @@ def _save_state():
         "workers": _worker_status,
         "last_updated": time.time()
     }
-    # Atomic write: a crash mid-dump must not corrupt the existing state
-    tmp_path = STATE_FILE + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(state_data, f, indent=2)
-    os.replace(tmp_path, STATE_FILE)
+    FileIOManager(os.path.dirname(STATE_FILE)).write_json_file(os.path.basename(STATE_FILE), state_data)
 
 
 @handle_file_io_errors("load state")
@@ -427,12 +428,16 @@ def _save_state():
 def _load_state():
     """Load worker state from file"""
     global _worker_status
-    if os.path.exists(STATE_FILE):
-        with open(STATE_FILE, "r", encoding="utf-8") as f:
-            state_data = json.load(f)
-            _worker_status = state_data.get("workers", {})
-    else:
+    with _state_lock:
+        # A corrupt snapshot must not retain stale in-memory state or replace
+        # the mapping with a JSON scalar that breaks every worker's completion.
         _worker_status = {}
+        if os.path.exists(STATE_FILE):
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                state_data = json.load(f)
+            states = state_data.get("workers") if isinstance(state_data, dict) else None
+            if isinstance(states, dict):
+                _worker_status = {name: state for name, state in states.items() if isinstance(state, dict)}
 
 
 def get_worker_status(api_name):
@@ -669,8 +674,8 @@ def _fetch_with_cache_fallback(
     - HTTP 304: return cached data, or mark stale when no cache exists
     - Other HTTP errors and network errors: log and re-raise
     - Any other error: mark stale and fall back to cached data
-    - Cached copies are used only when config.cache_validator is unset or accepts them.
-      Freshly downloaded responses are not passed through cache_validator.
+    - Both cached copies and new responses must pass the supplied validator
+      (or config.cache_validator) before use, so bad responses cannot replace good caches.
 
     Args:
         url: URL to fetch data from
@@ -687,8 +692,9 @@ def _fetch_with_cache_fallback(
     """
     api_name = config.api_name
     display_name = config.display_name
-    cache_max_age_hours = cache_hours_override or config.cache_max_age_hours
+    cache_max_age_hours = config.cache_max_age_hours if cache_hours_override is None else cache_hours_override
     cache_max_age_seconds = cache_max_age_hours * 3600
+    validator = validator if validator is not None else config.cache_validator
     
     def log_progress(message):
         if progress_logger:
@@ -712,8 +718,7 @@ def _fetch_with_cache_fallback(
         if not cache_read and cache_age is not None:
             cache_read = True
             cached_data = _load_cache(api_name)
-            if (cached_data is not None and config.cache_validator
-                    and not config.cache_validator(cached_data)):
+            if cached_data is not None and validator and not validator(cached_data):
                 cached_data = None
                 cache_age = None
                 cache_rejected = True
@@ -753,6 +758,9 @@ def _fetch_with_cache_fallback(
     
     try:
         cache_age = None if ignore_cache else _cache_manager.get_cache_age(api_name)
+        if cache_age is not None:
+            # A future filesystem mtime must not bypass an explicit zero TTL.
+            cache_age = max(0, cache_age)
     
         # If cache is fresh and valid, optionally return immediately
         if return_fresh_cache and cache_age is not None and cache_age < cache_max_age_seconds and load_cached():
@@ -782,7 +790,7 @@ def _fetch_with_cache_fallback(
         # must be fetched unconditionally: If-Modified-Since would 304, and
         # cache_age was cleared so the 304 path would not refetch it.
         headers = dict(config.custom_headers) if config.custom_headers else {}
-        if config.use_conditional_requests and not ignore_cache and not cache_rejected:
+        if config.use_conditional_requests and cache_age is not None and not ignore_cache and not cache_rejected:
             prev_timestamp = _read_timestamp(api_name)
             if prev_timestamp:
                 headers["If-Modified-Since"] = prev_timestamp
@@ -879,11 +887,7 @@ def _fetch_with_cache_fallback(
         # Validate response if validator provided
         if validator and not validator(data):
             log_progress(f"warning: invalid {display_name} data structure")
-            if load_cached():
-                log_progress("using cached data due to invalid response structure")
-                _mark_ready(api_name)
-                return cached_data
-            return None
+            return _cache_fallback("invalid response structure", f"Invalid {display_name} data structure")
     
         # Cache the data
         log_progress(f"caching {display_name} data...")
@@ -1044,8 +1048,13 @@ def _validate_aroi_response(data) -> bool:
     """Validator for AROI API response structure."""
     if not isinstance(data, dict):
         return False
-    required_keys = ['metadata', 'statistics', 'results']
-    return all(key in data for key in required_keys)
+    if not isinstance(data.get('metadata'), dict) or not isinstance(data.get('statistics'), dict):
+        return False
+    results = data.get('results')
+    return isinstance(results, list) and all(
+        isinstance(result, dict) and ('valid' not in result or isinstance(result['valid'], bool))
+        for result in results
+    )
 
 
 def fetch_aroi_validation(aroi_url="https://aroivalidator.1aeo.com/latest.json", progress_logger=None):
@@ -1165,6 +1174,8 @@ def fetch_collector_consensus_data(authorities=None, progress_logger=None):
         
         # Determine timeout based on cache availability
         cached_data = _load_cache(api_name)
+        if _collector_cache_timestamp(cached_data) is None:
+            cached_data = None
         if cached_data and _validate_collector_cache(cached_data):
             timeout_seconds = COLLECTOR_TIMEOUT_FRESH_CACHE
             log_progress(f"cache is {(cache_age or 0) / 3600:.1f} hours old (>={COLLECTOR_CACHE_MAX_AGE_HOURS}h), using {timeout_seconds} second timeout to refresh...")
@@ -1235,44 +1246,38 @@ def fetch_collector_consensus_data(authorities=None, progress_logger=None):
         return None
 
 
-def _validate_collector_cache(data):
-    """
-    Validate collector cache data structure.
-    
-    Args:
-        data: Cached collector data
-        
-    Returns:
-        bool: True if cache is valid
+def _collector_cache_timestamp(data):
+    """UTC fetch time of a structurally usable cache, or None for corrupt data.
+
+    An older usable snapshot can still serve as a refresh-failure fallback;
+    malformed containers must never reach the consensus consumers.
     """
     if not isinstance(data, dict):
-        return False
-    
-    required_keys = ['votes', 'relay_index', 'fetched_at', 'consensus_method_info']
-    if not all(key in data for key in required_keys):
-        return False
-    
-    # Ensure consensus_method_info has actual data (not empty from old code or error)
-    cmi = data.get('consensus_method_info', {})
-    if not cmi.get('total_voters'):
-        return False
-    
-    # Check fetched_at is not too old (max 3 hours)
-    fetched_at = data.get('fetched_at', '')
-    if fetched_at:
-        try:
-            fetch_time = datetime.fromisoformat(fetched_at.replace('Z', '+00:00'))
-            # Normalize to aware UTC datetime to prevent naive/aware TypeError
-            if fetch_time.tzinfo is None:
-                fetch_time = fetch_time.replace(tzinfo=timezone.utc)
-            age_hours = (datetime.now(timezone.utc) - fetch_time).total_seconds() / 3600
-            if age_hours > 3:
-                return False
-        except Exception:
-            # Fail closed: unparseable or invalid timestamps invalidate the cache
-            return False
-    
-    return True
+        return None
+    if not all(isinstance(data.get(key), dict) for key in ('votes', 'relay_index', 'consensus_method_info')):
+        return None
+    voters = data['consensus_method_info'].get('total_voters')
+    if isinstance(voters, bool) or not isinstance(voters, int) or voters <= 0:
+        return None
+    fetched_at = data.get('fetched_at')
+    if not isinstance(fetched_at, str) or not fetched_at:
+        return None
+    try:
+        fetch_time = datetime.fromisoformat(fetched_at.replace('Z', '+00:00'))
+        if fetch_time.tzinfo is None:
+            fetch_time = fetch_time.replace(tzinfo=timezone.utc)
+        fetch_time = fetch_time.astimezone(timezone.utc)
+        if (fetch_time - datetime.now(timezone.utc)).total_seconds() > COLLECTOR_FUTURE_SKEW_SECONDS:
+            return None
+        return fetch_time
+    except (ValueError, OverflowError):
+        return None
+
+
+def _validate_collector_cache(data):
+    """Whether a usable CollecTor snapshot was fetched within the last three hours."""
+    fetched_at = _collector_cache_timestamp(data)
+    return fetched_at is not None and (datetime.now(timezone.utc) - fetched_at).total_seconds() <= 3 * 3600
 
 
 def _parse_descriptor_listing_timestamp(filename):

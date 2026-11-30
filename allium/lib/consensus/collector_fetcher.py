@@ -20,6 +20,7 @@ from functools import cached_property
 from typing import Dict, List, Optional
 from datetime import datetime, timezone
 import logging
+import math
 import time
 
 # Import centralized retry and total-timeout infrastructure from workers
@@ -555,9 +556,11 @@ def _column_tones(values):
 def _rtt_ms(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if value < 0 or value != value:
+    try:
+        value = float(value)
+    except OverflowError:
         return None
-    return float(value)
+    return value if math.isfinite(value) and value >= 0 else None
 
 
 def format_scanner_measurements(measurements, use_bits: bool = False):
@@ -2053,11 +2056,11 @@ def _parse_utc(value):
         text = text[:10] + 'T' + text[11:]
     try:
         parsed = datetime.fromisoformat(text)
-    except ValueError:
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
 
 
 def _tester_seen_current(value, now=None):

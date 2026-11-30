@@ -12,12 +12,13 @@ To add a new sorted-by variant (e.g., "by-latency"):
   - Add an entry to SORTED_BY_VARIANTS
 """
 
-import filecmp
 import os
 import re
-from shutil import copy2
+import shutil
+import stat
 
 from .page_context import get_page_context, get_misc_page_context, StandardTemplateContexts
+from .file_io_utils import atomic_file, copy_metadata, safe_directory, safe_read
 from .page_writer import (
     RELAY_PAGE_SIZE,
     paginated_filename,
@@ -131,23 +132,29 @@ SORTED_PAGE_KEYS = [
 # SITE GENERATION
 # =============================================================================
 
-def _remove_stale_pagination_files(output_dir, base_filename):
+def _remove_stale_pagination_files(output_dir, base_filename, output_root=None):
     """Remove page 2+ files left by an earlier, longer generated listing."""
-    if not os.path.isdir(output_dir):
-        return 0
+    output_root = os.path.abspath(output_root or output_dir)
     stem, extension = os.path.splitext(base_filename)
     page_name = re.compile(
         rf"^{re.escape(stem)}-page-(?:[2-9]|[1-9][0-9]+)"
         rf"{re.escape(extension)}$"
     )
     removed = 0
-    for filename in os.listdir(output_dir):
-        if not page_name.match(filename):
-            continue
-        path = os.path.join(output_dir, filename)
-        if os.path.isfile(path):
-            os.remove(path)
-            removed += 1
+    try:
+        with safe_directory(os.path.abspath(output_dir), root=output_root) as directory_fd:
+            for filename in directory_fd.listdir():
+                if not page_name.match(filename):
+                    continue
+                try:
+                    mode = directory_fd.stat(filename, follow_symlinks=False).st_mode
+                    if stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+                        directory_fd.unlink(filename)
+                        removed += 1
+                except FileNotFoundError:
+                    pass
+    except FileNotFoundError:
+        return 0
     return removed
 
 
@@ -157,11 +164,15 @@ def _remove_unsupported_misc_sort_variants(output_root):
     removed = 0
     for page_type, suffix in sorted(UNSUPPORTED_MISC_SORT_VARIANTS):
         base_filename = f"{page_type}-{suffix}.html"
-        removed += _remove_stale_pagination_files(output_dir, base_filename)
-        base_path = os.path.join(output_dir, base_filename)
-        if os.path.isfile(base_path):
-            os.remove(base_path)
-            removed += 1
+        removed += _remove_stale_pagination_files(output_dir, base_filename, output_root)
+        try:
+            with safe_directory(os.path.abspath(output_dir), root=os.path.abspath(output_root)) as directory_fd:
+                mode = directory_fd.stat(base_filename, follow_symlinks=False).st_mode
+                if stat.S_ISREG(mode) or stat.S_ISLNK(mode):
+                    directory_fd.unlink(base_filename)
+                    removed += 1
+        except FileNotFoundError:
+            pass
     return removed
 
 
@@ -195,6 +206,10 @@ def generate_site(relay_set, args, progress_logger):
         args: argparse namespace with output_dir, progress, etc.
         progress_logger: ProgressLogger instance for consistent progress tracking
     """
+    misc_dir = os.path.join(args.output_dir, "misc")
+    if os.path.islink(misc_dir):
+        raise OSError(f"{misc_dir} is a symbolic link; refusing to clean or write pages through it")
+
     # Path to the allium package directory (where static/ and templates/ live)
     allium_pkg_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     
@@ -218,7 +233,7 @@ def generate_site(relay_set, args, progress_logger):
             total_pages = pagination_page_count(len(relay_rows))
             output_dir, base_filename = os.path.split(page_def["output"])
             _remove_stale_pagination_files(
-                os.path.join(args.output_dir, output_dir), base_filename
+                os.path.join(args.output_dir, output_dir), base_filename, args.output_dir
             )
             for page_number in range(1, total_pages + 1):
                 filename = paginated_filename(base_filename, page_number)
@@ -279,7 +294,7 @@ def generate_site(relay_set, args, progress_logger):
             total_pages = pagination_page_count(len(listing_items))
             base_filename = f"{page_type}-{suffix}.html"
             _remove_stale_pagination_files(
-                os.path.join(args.output_dir, "misc"), base_filename
+                os.path.join(args.output_dir, "misc"), base_filename, args.output_dir
             )
             for page_number in range(1, total_pages + 1):
                 start = (page_number - 1) * RELAY_PAGE_SIZE
@@ -311,7 +326,7 @@ def generate_site(relay_set, args, progress_logger):
     progress_logger.log("Syncing static files...")
     static_src = os.path.join(allium_pkg_dir, "static")
     static_dst = os.path.join(args.output_dir, "static")
-    copied, skipped = _sync_static_files(static_src, static_dst)
+    copied, skipped = _sync_static_files(static_src, static_dst, args.output_dir)
     progress_logger.log(f"Static files: {copied} updated, {skipped} unchanged")
 
     # --- Search index ---
@@ -320,7 +335,8 @@ def generate_site(relay_set, args, progress_logger):
     search_index_path = os.path.join(args.output_dir, "search-index.json")
     search_stats = generate_search_index(
         relay_set.json, search_index_path,
-        validated_aroi_domains=getattr(relay_set, 'validated_aroi_domains', None)
+        validated_aroi_domains=getattr(relay_set, 'validated_aroi_domains', None),
+        output_root=args.output_dir,
     )
     progress_logger.log(
         f"Generated search index: {search_stats['relay_count']} relays, "
@@ -389,7 +405,7 @@ def generate_site(relay_set, args, progress_logger):
     progress_logger.log("Allium static site generation completed successfully!")
 
 
-def _sync_static_files(src_dir, dst_dir):
+def _sync_static_files(src_dir, dst_dir, output_root=None):
     """Copy only new or changed files from src_dir to dst_dir.
 
     A file is copied when the destination is missing, the size differs,
@@ -397,26 +413,46 @@ def _sync_static_files(src_dir, dst_dir):
     can still diverge after checkout or archive extraction).  Returns
     (copied, skipped) counts.
     """
+    if os.path.islink(dst_dir):
+        raise OSError(f"{dst_dir} is a symbolic link; refusing to write static files through it")
+    output_root = os.path.abspath(output_root or os.path.dirname(os.path.abspath(dst_dir)))
     copied = skipped = 0
     for dirpath, _dirnames, filenames in os.walk(src_dir):
         rel_dir = os.path.relpath(dirpath, src_dir)
         dst_subdir = os.path.join(dst_dir, rel_dir)
-        os.makedirs(dst_subdir, exist_ok=True)
+        if os.path.islink(dst_subdir):
+            raise OSError(f"{dst_subdir} is a symbolic link; refusing to write static files through it")
+        with safe_directory(os.path.abspath(dst_subdir), root=output_root, create=True):
+            pass
 
         for fname in filenames:
             src_file = os.path.join(dirpath, fname)
             dst_file = os.path.join(dst_subdir, fname)
+            if os.path.islink(dst_file):
+                raise OSError(f"{dst_file} is a symbolic link; refusing to overwrite its target")
 
-            if os.path.isfile(dst_file):
-                src_stat = os.stat(src_file)
-                dst_stat = os.stat(dst_file)
-                if (src_stat.st_size == dst_stat.st_size
-                        and src_stat.st_mtime <= dst_stat.st_mtime
-                        and filecmp.cmp(src_file, dst_file, shallow=False)):
-                    skipped += 1
-                    continue
-
-            copy2(src_file, dst_file)
+            same = False
+            try:
+                with open(src_file, "rb") as source, safe_read(os.path.abspath(dst_file), root=output_root) as target:
+                    src_stat, dst_stat = os.fstat(source.fileno()), os.fstat(target.fileno())
+                    if src_stat.st_size == dst_stat.st_size and src_stat.st_mtime <= dst_stat.st_mtime:
+                        while True:
+                            block = source.read(1 << 20)
+                            if block != target.read(1 << 20):
+                                break
+                            if not block:
+                                same = True
+                                break
+            except FileNotFoundError:
+                pass
+            if same:
+                skipped += 1
+                continue
+            with open(src_file, "rb") as source, \
+                    atomic_file(os.path.abspath(dst_file), "wb", root=output_root, refuse_symlink=True) as target:
+                shutil.copyfileobj(source, target)
+                target.flush()
+                copy_metadata(source, target)
             copied += 1
 
     return copied, skipped

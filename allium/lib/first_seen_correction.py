@@ -43,8 +43,8 @@ Design rules
   observation. Specifically: only when the current /details `first_seen` is
   strictly later than the *upper bound* of uptime's earliest non-null
   interval. This avoids spurious corrections within bucket precision.
-- Treat `None` in uptime `values` as "no data"; treat `0` as a valid
-  observation ("tracked but down").
+- Treat `None` and malformed uptime samples as "no data"; treat numeric `0`
+  as a valid observation ("tracked but down"). Booleans are not samples.
 - Defensive floor: reject any uptime-derived timestamp before 2004-01-01
   (Tor's first public relays appeared in 2003-2004; anything earlier is
   garbage like the epoch-zero bug from issue #40028).
@@ -209,7 +209,7 @@ def correct_first_seen(relay_data,             # type: Dict[str, Any]
 
         # Cheap dict-membership check first: skip parsing first_seen for
         # relays that have no uptime entry (saves a strptime per skipped relay).
-        if not fingerprint or fingerprint not in uptime_index:
+        if not isinstance(fingerprint, str) or not fingerprint or fingerprint not in uptime_index:
             summary['missing_uptime'] += 1
             continue
 
@@ -320,7 +320,7 @@ def _earliest_in_period(period_data):
     * unparseable ``first``
     * missing/non-numeric ``interval``
     * missing/empty/non-list ``values``
-    * all-None ``values``
+    * ``values`` without any numeric 0-999 observations (booleans excluded)
     """
     if not isinstance(period_data, dict):
         return None
@@ -334,9 +334,9 @@ def _earliest_in_period(period_data):
 
     first_nonnull_idx = -1
     for idx, value in enumerate(values):
-        if value is not None:
-            # 0 is a valid observation (tracked but down); only None means
-            # "no data for this interval".
+        if not isinstance(value, bool) and isinstance(value, (int, float)) and 0 <= value <= 999:
+            # Zero is a real observation; malformed values provide no evidence
+            # that the relay existed in this interval.
             first_nonnull_idx = idx
             break
     if first_nonnull_idx < 0:
@@ -344,7 +344,7 @@ def _earliest_in_period(period_data):
         return None
 
     interval = period_data.get('interval')
-    if not isinstance(interval, (int, float)) or interval <= 0:
+    if isinstance(interval, bool) or not isinstance(interval, (int, float)) or interval <= 0:
         return None
 
     first_str = period_data.get('first')
@@ -356,6 +356,8 @@ def _earliest_in_period(period_data):
 
     try:
         interval_int = int(interval)
+        if interval_int != interval:
+            return None
         half_interval = interval_int // 2
         offset = interval_int * first_nonnull_idx
         # Midpoint and upper_bound; lower_bound = midpoint - half_interval

@@ -238,10 +238,12 @@ def test_fresh_valid_bandwidth_cache_does_not_fetch():
     assert workers.get_worker_status("onionoo_bandwidth")["status"] == "ready"
 
 
-def test_fresh_download_is_not_cache_validated():
+def test_invalid_fresh_download_is_rejected_before_caching():
     with patch.object(workers, "_fetch_url_with_total_timeout",
                       return_value=json.dumps(JUNK).encode("utf-8")):
         result = workers._fetch_with_cache_fallback(
             URL, workers.DETAILS_CONFIG, progress_logger=lambda message: None)
 
-    assert result == JUNK
+    assert result is None
+    assert workers._load_cache('onionoo_details') is None
+    assert workers.get_worker_status('onionoo_details')['status'] == 'stale'

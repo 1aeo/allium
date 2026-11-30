@@ -192,6 +192,65 @@ def test_long_nested_routes_are_sharded_before_byte_limit():
     )
 
 
+@pytest.mark.parametrize('failure', ['sitemap-2.xml', 'sitemap.xml'])
+def test_old_referenced_shards_survive_failed_replacement(tmp_path, monkeypatch, failure):
+    pack = search_discovery._pack_sitemap_urls
+    monkeypatch.setattr(search_discovery, '_pack_sitemap_urls', lambda urls: pack(urls, max_urls=2))
+    for number in range(5):
+        (tmp_path / f'page-{number}.html').write_text(
+            f'<html><head><link rel="canonical" href="https://metrics.example/page-{number}"></head></html>',
+            encoding='utf-8',
+        )
+    generate_search_discovery(tmp_path, 'https://metrics.example')
+    old_index = (tmp_path / 'sitemap.xml').read_bytes()
+    old_last_shard = (tmp_path / 'sitemap-3.xml').read_bytes()
+    for number in (3, 4):
+        (tmp_path / f'page-{number}.html').unlink()
+    write_xml = search_discovery._write_xml
+
+    def fail_publication(root, destination, output_root):
+        if Path(destination).name == failure:
+            raise OSError('disk full')
+        return write_xml(root, destination, output_root)
+
+    monkeypatch.setattr(search_discovery, '_write_xml', fail_publication)
+    with pytest.raises(OSError, match='disk full'):
+        generate_search_discovery(tmp_path, 'https://metrics.example')
+    assert (tmp_path / 'sitemap.xml').read_bytes() == old_index
+    assert (tmp_path / 'sitemap-3.xml').read_bytes() == old_last_shard
+    assert (tmp_path / 'sitemap-2.xml').is_file()
+
+    monkeypatch.setattr(search_discovery, '_write_xml', write_xml)
+    stats = generate_search_discovery(tmp_path, 'https://metrics.example')
+    assert stats['sitemap_count'] == 2
+    assert not (tmp_path / 'sitemap-3.xml').exists()
+    assert sorted(path.name for path in tmp_path.glob('sitemap-*.xml')) == ['sitemap-1.xml', 'sitemap-2.xml']
+
+
+def test_single_sitemap_transition_prunes_shards_only_after_publication(tmp_path, monkeypatch):
+    pack = search_discovery._pack_sitemap_urls
+    monkeypatch.setattr(search_discovery, '_pack_sitemap_urls', lambda urls: pack(urls, max_urls=1))
+    for number in range(2):
+        (tmp_path / f'page-{number}.html').write_text(
+            f'<html><head><link rel="canonical" href="https://metrics.example/page-{number}"></head></html>',
+            encoding='utf-8',
+        )
+    generate_search_discovery(tmp_path, 'https://metrics.example')
+    old_index = (tmp_path / 'sitemap.xml').read_bytes()
+    (tmp_path / 'page-1.html').unlink()
+    write_xml = search_discovery._write_xml
+    def fail_publication(*args):
+        raise OSError('disk full')
+    monkeypatch.setattr(search_discovery, '_write_xml', fail_publication)
+    with pytest.raises(OSError, match='disk full'):
+        generate_search_discovery(tmp_path, 'https://metrics.example')
+    assert (tmp_path / 'sitemap.xml').read_bytes() == old_index
+    assert len(list(tmp_path.glob('sitemap-*.xml'))) == 2
+    monkeypatch.setattr(search_discovery, '_write_xml', write_xml)
+    assert generate_search_discovery(tmp_path, 'https://metrics.example')['sitemap_count'] == 1
+    assert list(tmp_path.glob('sitemap-*.xml')) == []
+
+
 @pytest.mark.parametrize(
     "base_url",
     [
@@ -241,6 +300,22 @@ def test_head_beyond_the_limit_is_rejected(temp_dir):
 
     with pytest.raises(ValueError, match="no complete <head> within 262144 characters"):
         _canonical_urls_from_html(Path(temp_dir), "https://metrics.1aeo.com")
+
+
+@pytest.mark.parametrize("padding", [0, search_discovery._HEAD_PROBE_CHARS])
+def test_unicode_case_expansion_cannot_read_robots_or_canonicals_from_body(tmp_path, padding):
+    # U+0130 lowercases to two code points. Indexes from str.lower() cannot
+    # safely slice the original string at the closing head tag.
+    page = tmp_path / "index.html"
+    page.write_text(
+        '<html><head><title>' + 'x' * padding + '\u0130' * 200 + '</title>'
+        '<link rel="canonical" href="https://metrics.1aeo.com/">'
+        '</HEAD><body><meta name="robots" content="noindex">'
+        '<link rel="canonical" href="https://other.example/">'
+        '</body></html>', encoding="utf-8",
+    )
+
+    assert search_discovery._head_signals(page) == (["https://metrics.1aeo.com/"], False)
 
 
 def test_parallel_head_parsing_matches_sequential(temp_dir, monkeypatch):

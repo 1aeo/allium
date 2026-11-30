@@ -6,6 +6,7 @@ to enable historic bandwidth leaderboard categories similar to uptime leaderboar
 """
 
 import statistics
+import math
 
 from .statistical_utils import StatisticalUtils
 from .time_utils import ONIONOO_HISTORY_PERIODS, parse_onionoo_timestamp
@@ -89,7 +90,8 @@ def _calculate_bandwidth_stability(mean_bandwidth, std_dev, network_cv_stats, ba
     category, color = _get_stability_category(cv, network_cv_stats)
     
     # Format units
-    std_dev_formatted = mean_formatted = std_dev
+    std_dev_formatted = std_dev
+    mean_formatted = mean_bandwidth
     std_dev_unit = mean_unit = "bytes/s"
     
     if bandwidth_formatter:
@@ -108,8 +110,20 @@ def _calculate_bandwidth_stability(mean_bandwidth, std_dev, network_cv_stats, ba
         'mean_unit': mean_unit
     }
 
+def _finite_bandwidth(value):
+    """Whether a raw or scaled bandwidth sample is a finite, non-negative number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
 def _calculate_peak_performance(operator_relays, bandwidth_map, period, mean_bandwidth):
     """Calculate peak performance and capacity utilization metrics."""
+    if not _finite_bandwidth(mean_bandwidth) or mean_bandwidth <= 0:
+        return None, None
     historical_max_values = []
     historical_max_by_period = {}
     
@@ -127,7 +141,10 @@ def _calculate_peak_performance(operator_relays, bandwidth_map, period, mean_ban
             hist_data = relay_bandwidth['read_history'].get(hist_period, {})
             if hist_data.get('values') and hist_data.get('factor'):
                 hist_factor = hist_data['factor']
-                hist_values = [v * hist_factor for v in hist_data['values'] if v is not None and v >= 0]
+                if not _finite_bandwidth(hist_factor):
+                    continue
+                hist_values = [scaled for v in hist_data['values']
+                               if _finite_bandwidth(v) and _finite_bandwidth(scaled := v * hist_factor)]
                 if hist_values:
                     period_max = max(hist_values)
                     if hist_period not in historical_max_by_period or period_max > historical_max_by_period[hist_period]:
@@ -138,6 +155,8 @@ def _calculate_peak_performance(operator_relays, bandwidth_map, period, mean_ban
         return None, None
     
     historical_max = max(historical_max_values)
+    if historical_max <= 0:
+        return None, None
 
     # Determine peak source for dynamic display
     peak_source_period = None
@@ -153,6 +172,8 @@ def _calculate_peak_performance(operator_relays, bandwidth_map, period, mean_ban
     
     ratio = mean_bandwidth / historical_max
     utilization = ratio * 100
+    if not math.isfinite(ratio) or not math.isfinite(utilization):
+        return None, None
     
     peak_performance = {
         'ratio': ratio,

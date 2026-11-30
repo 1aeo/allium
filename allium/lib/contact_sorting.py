@@ -10,11 +10,11 @@ circular references.
 """
 
 import ipaddress as _ipaddress
-from datetime import datetime as _dt
 
 from .bandwidth_formatter import BEST_PERIOD_ORDER as TOTAL_DATA_PERIOD_ORDER
 from .flag_analysis import FLAG_PRIORITY as _FLAG_PRIORITY
 from .ip_utils import safe_parse_ip_address as _safe_parse_ip_address
+from .time_utils import parse_onionoo_timestamp
 
 # =============================================================================
 # CONSTANTS
@@ -96,13 +96,9 @@ def contact_sort_links(enabled_modes=None):
 # =============================================================================
 
 def parse_epoch(ts):
-    """Parse allium timestamp strings into unix epoch for deterministic sorting."""
-    if not ts:
-        return None
-    try:
-        return _dt.strptime(ts, '%Y-%m-%d %H:%M:%S').timestamp()
-    except (TypeError, ValueError):
-        return None
+    """Parse Onionoo's UTC timestamps without the build host's DST rules."""
+    parsed = parse_onionoo_timestamp(ts)
+    return parsed.timestamp() if parsed is not None else None
 
 
 def safe_lower(value):

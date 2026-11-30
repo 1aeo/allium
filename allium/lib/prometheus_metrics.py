@@ -16,7 +16,10 @@ import time
 from typing import Callable, Dict, List, Protocol, Set
 
 from .aroi_validation import _check_aroi_fields
-from .exit_dns_health import RESOLVER_CATEGORIES, RESOLVER_PROVIDERS, _as_number, parse_resolver_summary
+from .file_io_utils import atomic_file
+from .exit_dns_health import (
+    RESOLVER_CATEGORIES, RESOLVER_PROVIDERS, _as_number, dns_health_ratios, normalize_dns_metadata, parse_resolver_summary,
+)
 
 # Schema version — bump on breaking changes (metric renames, label key changes)
 SCHEMA_VERSION = "2"
@@ -272,13 +275,14 @@ def _parse_timestamp_epoch(ts_str) -> float:
         dt = datetime.fromisoformat(s)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        return dt.timestamp()
-    except (ValueError, TypeError):
+        timestamp = dt.timestamp()
+    except (ValueError, TypeError, OverflowError, OSError):
         # Maybe it's already numeric
         try:
-            return float(ts_str)
-        except (TypeError, ValueError):
+            timestamp = float(ts_str)
+        except (TypeError, ValueError, OverflowError):
             return 0
+    return timestamp if math.isfinite(timestamp) else 0
 
 
 # ---------------------------------------------------------------------------
@@ -326,7 +330,9 @@ def _write_meta_section(lines: _LineAppender, relay_set) -> None:
     for source, data in sources:
         timestamp = 0
         if data and isinstance(data, dict):
-            timestamp = _parse_timestamp_epoch(data.get("metadata", {}).get("timestamp")) or 0
+            metadata = data.get("metadata")
+            if isinstance(metadata, dict):
+                timestamp = _parse_timestamp_epoch(metadata.get("timestamp")) or 0
         _emit(lines, "aeo1_source_last_success_timestamp_seconds", {"source": source}, int(timestamp))
 
 
@@ -437,7 +443,7 @@ def _write_dns_health_section(lines: _LineAppender, relay_set,
     if not dns_data or not isinstance(dns_data, dict):
         return 0
 
-    metadata = dns_data.get("metadata", {})
+    metadata = normalize_dns_metadata(dns_data.get("metadata"))
 
     lines.append("")
     _write_section_header(lines, "SECTION 1: EXIT DNS HEALTH")
@@ -462,11 +468,7 @@ def _write_dns_health_section(lines: _LineAppender, relay_set,
     lines.append("")
 
     # Ratios (0..1)
-    tested = metadata.get("tested_relays", 0)
-    consensus = metadata.get("consensus_relays", 0)
-    dns_success = metadata.get("dns_success", 0)
-    success_ratio = round(dns_success / tested, 4) if tested > 0 else 0
-    reachability_ratio = round(tested / consensus, 4) if consensus > 0 else 0
+    success_ratio, reachability_ratio = dns_health_ratios(metadata)
 
     _emit_help_type(lines, "aeo1_exit_dns_success_ratio",
                     "Fraction of tested exit relays with successful DNS result (0..1)")
@@ -573,7 +575,9 @@ def _write_aroi_section(lines: _LineAppender, relay_set,
     if not aroi_data or not isinstance(aroi_data, dict):
         return 0
 
-    metadata = aroi_data.get("metadata", {})
+    metadata = aroi_data.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = {}
 
     lines.append("")
     _write_section_header(lines, "SECTION 2: AROI MONITORING (state model)")
@@ -666,11 +670,11 @@ def generate_prometheus_metrics(relay_set, output_dir: str) -> dict:
     def fp_to_family(fingerprint: str) -> str:
         return _get_family_id(relay_set, fingerprint)
 
-    # Atomic write: tmp file then rename
+    # Unique temporary file: concurrent builds and planted .tmp links cannot
+    # corrupt either the published metrics or an unrelated file.
     os.makedirs(output_dir, exist_ok=True)
-    tmp_path = os.path.join(output_dir, "metrics.tmp")
     final_path = os.path.join(output_dir, "metrics")
-    with open(tmp_path, "w", encoding="utf-8") as f:
+    with atomic_file(final_path, root=output_dir, refuse_symlink=True) as f:
         lines = _StreamingLineSink(f)
 
         # Meta — always emitted
@@ -690,7 +694,6 @@ def generate_prometheus_metrics(relay_set, output_dir: str) -> dict:
         lines.append("")
 
         file_size_kb = round(lines.bytes_written / 1024, 1)
-    os.replace(tmp_path, final_path)
 
     return {
         "exit_relays": exit_count,

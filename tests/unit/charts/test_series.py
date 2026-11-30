@@ -20,6 +20,99 @@ def test_points_scale_by_factor_skip_holes_and_clip_to_window():
     assert points(None) == {} and points(block([1], first="bad")) == {}
 
 
+def test_points_skip_non_finite_boolean_and_overflowing_samples():
+    values = [1, float("nan"), float("inf"), True, 1e308, 10 ** 400, 3]
+    assert points(block(values)) == {T0: 1000.0, T0 + timedelta(days=6): 3000.0}
+
+
+@pytest.mark.parametrize("factor", [float("nan"), float("inf"), float("-inf"), True, -1, "invalid"])
+def test_points_reject_invalid_scale_factors(factor):
+    assert points(block([1, 2], factor=factor)) == {}
+
+
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), True])
+def test_invalid_uptime_samples_do_not_vote_the_network_interval(invalid):
+    bad = {"uptime": {"1_month": block([invalid, invalid], interval=14400, factor=1 / 999.0)}}
+    good = {"uptime": {"1_month": block([999, 999], interval=DAY, factor=1 / 999.0)}}
+    drawn = network_uptime([relay("A"), relay("B"), relay("G")],
+                           {"A": bad, "B": bad, "G": good}, "1_month", {})
+    assert drawn is not None
+    assert drawn[2] == DAY
+    assert drawn[1] == pytest.approx([100.0, 100.0])
+    assert drawn[4] == [1, 1]
+
+
+def test_unparseable_uptime_blocks_do_not_hide_good_network_history():
+    bad = {"uptime": {"1_month": block([999, 999], interval=14400, factor="invalid")}}
+    good = {"uptime": {"1_month": block([999, 999], interval=DAY, factor=1 / 999.0)}}
+    drawn = network_uptime([relay("A"), relay("B"), relay("G")],
+                           {"A": bad, "B": bad, "G": good}, "1_month", {})
+    assert drawn is not None
+    assert drawn[2] == DAY and drawn[4] == [1, 1]
+
+
+def test_bad_bandwidth_slots_do_not_poison_other_members():
+    good = history([100, 100, 100])
+    bad = history([float("inf"), float("nan"), float("inf")])
+    series, summed = operator_throughput([relay("good"), relay("bad")],
+                                         {"good": good, "bad": bad}, "1_month")
+    assert series is not None
+    assert series[1] == pytest.approx([100000 * MBIT] * 3)
+    assert [member["fingerprint"] for member, _traffic in summed] == ["good"]
+
+
+def test_invalid_bandwidth_histories_do_not_choose_the_operator_interval():
+    bad = history([float("nan"), float("inf")], interval=14400)
+    good = history([100, 100], interval=DAY)
+    series, summed = operator_throughput([relay("A"), relay("B"), relay("G")],
+                                         {"A": bad, "B": bad, "G": good}, "1_month")
+    assert series is not None
+    assert series[3] == DAY and series[1] == pytest.approx([100000 * MBIT] * 2)
+    assert [member["fingerprint"] for member, _traffic in summed] == ["G"]
+
+
+def test_operator_bandwidth_uses_shorter_usable_history_after_malformed_native_block():
+    good = history([100, 100], key="6_months")
+    fallback = history([10, 10], key="1_month")
+    for side in ("write_history", "read_history"):
+        fallback[side]["6_months"] = block([float("nan"), float("nan")])
+    series, summed = operator_throughput([relay("A"), relay("B")],
+                                         {"A": good, "B": fallback}, "6_months")
+    assert series[1] == pytest.approx([110000 * MBIT] * 2)
+    assert [member["fingerprint"] for member, _traffic in summed] == ["A", "B"]
+
+
+@pytest.mark.parametrize("interval", [float("inf"), float("nan"), True, 1.5])
+def test_invalid_intervals_cannot_drop_other_relays_charts(interval):
+    good = history([100, 100], interval=DAY)
+    bad = history([10, 10], interval=interval)
+    members = [relay("A"), relay("B"), relay("G")]
+    series, _summed = operator_throughput(members, {"A": bad, "B": bad, "G": good}, "1_month")
+    assert series[3] == DAY and series[1] == pytest.approx([100000 * MBIT] * 2)
+    uptime_map = {
+        "A": {"uptime": {"1_month": block([999, 999], interval=interval, factor=1 / 999.0)}},
+        "B": {"uptime": {"1_month": block([999, 999], interval=interval, factor=1 / 999.0)}},
+        "G": {"uptime": {"1_month": block([999, 999], interval=DAY, factor=1 / 999.0)}},
+    }
+    drawn = network_uptime(members, uptime_map, "1_month", {})
+    assert drawn[2] == DAY and drawn[4] == [1, 1]
+
+
+@pytest.mark.parametrize("factor", [float("nan"), float("inf"), True, -1, "invalid"])
+def test_invalid_uptime_factor_does_not_create_synthetic_padding(factor):
+    windows = uptime_windows({"relays_published": "2026-09-30 12:00:00", "relays": []})
+    bad = block([999] * 30, first="2026-09-01 02:00:00", interval=14400, factor=factor)
+    member = relay("bad", running=False, last_seen="2026-09-06 00:00:00")
+    assert uptime_points(bad, "1_month", windows, member, {"1_month": bad}) == {}
+    assert network_uptime([member], {"bad": {"uptime": {"1_month": bad}}}, "1_month", windows) is None
+
+
+def test_boolean_read_interval_is_not_accepted_as_integer_one():
+    bad = history([10, 10], interval=1)
+    bad["read_history"]["1_month"]["interval"] = True
+    assert operator_throughput([relay("bad")], {"bad": bad}, "1_month") == (None, [])
+
+
 def test_uptime_points_follow_onionoos_window_and_pad_a_stopped_history():
     # Published 30 Sep 12:00: Onionoo's 1-month window is 186 four-hour slots from 30 Aug 14:00
     windows = uptime_windows({"relays_published": "2026-09-30 12:00:00", "relays": []})

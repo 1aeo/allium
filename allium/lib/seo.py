@@ -8,6 +8,7 @@ import re
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from .worker_pool import fork_map
+from .file_io_utils import atomic_file, safe_read
 
 logger = logging.getLogger(__name__)
 
@@ -230,14 +231,18 @@ def map_html_files(function, html_paths, chunksize):
     yield from map(function, html_paths[done:])
 
 
-def _rewrite_html_file(html_path):
+def _rewrite_html_file(html_path, output_root):
     """Rewrite one HTML file and return changed-file and changed-link counts."""
     path = Path(html_path)
-    original = path.read_text(encoding="utf-8")
+    if path.is_symlink():
+        raise OSError(f"{path} is a symbolic link; refusing to read or rewrite its target")
+    with safe_read(os.path.abspath(path), "r", root=os.path.abspath(output_root)) as handle:
+        original = handle.read()
     rewritten, changed_links = rewrite_internal_links(original)
     if rewritten == original:
         return 0, changed_links
-    path.write_text(rewritten, encoding="utf-8")
+    with atomic_file(os.path.abspath(path), root=os.path.abspath(output_root), refuse_symlink=True) as handle:
+        handle.write(rewritten)
     return 1, changed_links
 
 
@@ -256,7 +261,8 @@ def rewrite_internal_html_links(output_dir, modified_before=None):
         and (modified_before is None or path.stat().st_mtime < modified_before)
     ]
     changed_files = changed_links = 0
-    for file_count, link_count in map_html_files(_rewrite_html_file, html_paths, 24):
+    rewrite = functools.partial(_rewrite_html_file, output_root=output_path)
+    for file_count, link_count in map_html_files(rewrite, html_paths, 24):
         changed_files += file_count
         changed_links += link_count
     return {"changed_files": changed_files, "changed_links": changed_links}

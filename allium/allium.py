@@ -14,12 +14,14 @@ import gc
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.parse
 from lib import optional_deps
 from lib.coordinator import create_relay_set_with_coordinator, relay_count
 from lib.progress_logger import ProgressLogger
 from lib.site_generator import generate_site
+from lib.seo import public_base_url, root_relative_base_prefix
 
 
 def ensure_output_directory(output_dir):
@@ -35,8 +37,11 @@ def ensure_output_directory(output_dir):
     """
     try:
         os.makedirs(output_dir, exist_ok=True)
+        with tempfile.TemporaryFile(dir=output_dir) as probe:
+            probe.write(b'\0')
+            probe.flush()
     except PermissionError:
-        print(f"❌ Error: Permission denied creating output directory '{output_dir}'")
+        print(f"❌ Error: Permission denied creating or writing output directory '{output_dir}'")
         print(f"💡 Try running with a different output directory:")
         print(f"   python3 allium.py --out ~/allium-output --progress")
         print(f"📋 Or fix permissions: chmod 755 {os.path.dirname(output_dir)}")
@@ -163,12 +168,32 @@ def validate_url_arguments(args):
                 and browser_url.startswith('/')
                 and not browser_url.startswith('//')
             ):
+                if root_relative_base_prefix(url) is None:
+                    print("❌ Error: --base-url must not contain a query string or fragment")
+                    sys.exit(1)
                 continue
-        scheme = urllib.parse.urlsplit(url).scheme.lower()
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            scheme = parsed.scheme.lower()
+            # Accessing .port also validates malformed/non-numeric port numbers.
+            port = parsed.port
+        except ValueError as error:
+            print(f"❌ Error: {flag_name} is not a valid URL: {error}")
+            sys.exit(1)
         if scheme not in ('http', 'https'):
             print(f"❌ Error: {flag_name} must use http:// or https:// scheme")
             print(f"   Got: {url}")
             sys.exit(1)
+        if not parsed.hostname or port == 0:
+            print(f"❌ Error: {flag_name} must include a hostname and a valid port")
+            print(f"   Got: {url}")
+            sys.exit(1)
+        if attr == 'base_url':
+            try:
+                public_base_url(url)
+            except ValueError as error:
+                print(f"❌ Error: --base-url is not a valid public site base: {error}")
+                sys.exit(1)
 
 
 if __name__ == "__main__":

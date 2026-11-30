@@ -56,7 +56,7 @@ class TestHttpErrorCacheKeys(unittest.TestCase):
 
     def test_304_with_cache_returns_cached_and_marks_ready_under_machine_key(self):
         cached = {
-            "relays": [{"nickname": "seeded"}],
+            "relays": [{"nickname": "seeded", "fingerprint": "A" * 40}],
             "relays_published": "2024-01-01 12:00:00",
             "version": "test",
         }
@@ -131,7 +131,7 @@ class TestHttpErrorCacheKeys(unittest.TestCase):
     def test_http_5xx_logs_and_reraises(self):
         """Non-304 HTTP errors log and re-raise; no cache fallback occurs."""
         cached = {
-            "relays": [{"nickname": "seeded"}],
+            "relays": [{"nickname": "seeded", "fingerprint": "A" * 40}],
             "relays_published": "2024-01-01 12:00:00",
             "version": "test",
         }
@@ -157,7 +157,7 @@ class TestHttpErrorCacheKeys(unittest.TestCase):
     def test_urlerror_logs_and_reraises(self):
         """Non-timeout URLErrors log network-error messages and re-raise."""
         cached = {
-            "relays": [{"nickname": "seeded"}],
+            "relays": [{"nickname": "seeded", "fingerprint": "A" * 40}],
             "relays_published": "2024-01-01 12:00:00",
             "version": "test",
         }
@@ -222,7 +222,7 @@ class TestHttpErrorCacheKeys(unittest.TestCase):
             with patch.object(workers, "_cache_manager", cm), \
                  patch.object(workers, "_save_state", lambda: True), \
                  patch.object(workers, "_fetch_url_with_total_timeout",
-                              return_value=b'{"relays": []}'), \
+                              return_value=b'{"relays": [], "relays_published": "2026-11-30 00:00:00"}'), \
                  patch.object(workers, "_save_cache",
                               side_effect=RuntimeError("boom")):
                 out = workers.fetch_onionoo_details(
@@ -242,7 +242,7 @@ class TestHttpErrorCacheKeys(unittest.TestCase):
             with patch.object(workers, "_cache_manager", cm), \
                  patch.object(workers, "_save_state", lambda: True), \
                  patch.object(workers, "_fetch_url_with_total_timeout",
-                              return_value=b'{"relays": []}'), \
+                              return_value=b'{"relays": [], "relays_published": "2026-11-30 00:00:00"}'), \
                  patch.object(workers, "_save_cache",
                               side_effect=RuntimeError("boom")):
                 out = workers.fetch_onionoo_uptime(

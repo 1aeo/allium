@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from .ip_utils import safe_parse_ip_address as _safe_parse_ip_address
 from .string_utils import is_valid_aroi
 from .aroi_validation import get_v3_search_index_thresholds
+from .file_io_utils import atomic_file
 
 
 # =============================================================================
@@ -315,7 +316,8 @@ def generate_search_index(
     relays_data: Dict[str, Any],
     output_path: str,
     use_parallel: bool = True,
-    validated_aroi_domains: Optional[Set[str]] = None
+    validated_aroi_domains: Optional[Set[str]] = None,
+    output_root: Optional[str] = None,
 ) -> Dict[str, int]:
     """
     Generate a compact search index for the Cloudflare Pages Function.
@@ -325,6 +327,8 @@ def generate_search_index(
         output_path: Path to write the search-index.json file
         use_parallel: Whether to use parallel processing for large datasets
         validated_aroi_domains: Set of validated AROI domains for operator page redirects
+        output_root: Trusted output root, when supplied. Otherwise the selected
+            parent is resolved once, preserving filesystem symlink/.. semantics.
 
     Returns:
         Dictionary with statistics about the generated index
@@ -454,19 +458,13 @@ def generate_search_index(
     }
 
     # Write minified JSON (atomic write pattern for safety)
-    temp_path = output_path + '.tmp'
-    try:
-        with open(temp_path, 'w', encoding='utf-8') as f:
-            json.dump(index, f, separators=(',', ':'), ensure_ascii=False)
-        # Atomic rename
-        os.replace(temp_path, output_path)
-    except Exception:
-        # Clean up temp file on error
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        raise
-
-    file_size = os.path.getsize(output_path)
+    if output_root is None:
+        output_root = os.path.realpath(os.path.dirname(output_path) or os.curdir)
+        output_path = os.path.join(output_root, os.path.basename(output_path))
+    with atomic_file(os.path.abspath(output_path), root=os.path.abspath(output_root)) as f:
+        json.dump(index, f, separators=(',', ':'), ensure_ascii=False)
+        f.flush()
+        file_size = os.fstat(f.fileno()).st_size
 
     return {
         'relay_count': len(relay_entries),

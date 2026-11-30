@@ -51,6 +51,23 @@ def test_identical_files_are_skipped(temp_dir):
     assert skipped == 1
 
 
+def test_repeated_sync_checks_bytes_after_same_metadata_rewrite(tmp_path):
+    src = tmp_path / "src"
+    dst = tmp_path / "dst"
+    src.mkdir()
+    source = src / "style.css"
+    source.write_bytes(b"first")
+    assert _sync_static_files(str(src), str(dst)) == (1, 0)
+    assert _sync_static_files(str(src), str(dst)) == (0, 1)
+    original = source.stat()
+
+    source.write_bytes(b"later")
+    os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
+
+    assert _sync_static_files(str(src), str(dst)) == (1, 0)
+    assert (dst / "style.css").read_bytes() == b"later"
+
+
 def test_stale_pagination_files_are_removed_without_touching_base(temp_dir):
     output_dir = os.path.join(temp_dir, "misc")
     os.makedirs(output_dir)
