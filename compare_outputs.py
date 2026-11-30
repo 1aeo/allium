@@ -85,6 +85,7 @@ VOLATILE_RE = re.compile(
     r'|(?<!\w)\d+(?:mo|[ywdhms])(?:\s*\d+(?:mo|[ywdhms]))*\s+ago(?!\w)'
     r'|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} \w+'  # RFC 2822 date
     r'|\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}'           # ISO datetime
+    r'|\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC'             # AROI validation time (minute precision)
     r'|aeo1_generation_timestamp_seconds \d+'          # Prometheus metrics generation epoch
 )
 

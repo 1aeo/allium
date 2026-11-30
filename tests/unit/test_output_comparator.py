@@ -139,6 +139,14 @@ def test_elapsed_time_text_is_still_timestamp_only(tmp_path):
     assert comparator.classify_file(('index.html', baseline, candidate))[0] == 'timestamp_only'
 
 
+@pytest.mark.parametrize('status, expected', [('healthy', 'timestamp_only'), ('unavailable', 'content_diff')])
+def test_validation_minute_timestamps_preserve_surrounding_content(tmp_path, status, expected):
+    baseline, candidate = tmp_path / 'before.html', tmp_path / 'after.html'
+    baseline.write_text('Validation data last updated: 2026-11-29 12:00 UTC; healthy', encoding='utf-8')
+    candidate.write_text(f'Validation data last updated: 2026-11-29 12:05 UTC; {status}', encoding='utf-8')
+    assert comparator.classify_file(('index.html', baseline, candidate))[0] == expected
+
+
 @pytest.mark.parametrize('after_bytes, ending', [
     (b'<p>same</p>', 'no final newline'),
     (b'<p>same</p>\r\n', 'CRLF'),
