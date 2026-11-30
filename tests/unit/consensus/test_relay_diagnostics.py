@@ -16,15 +16,12 @@ Tests all 25 issue types across 11 categories:
 - overload (6): General Active, Recent Reported, FD Exhaustion, Write Limit, Read Limit, Rate Config
 """
 
-import pytest
 import time
-from datetime import datetime, timezone
 
 from allium.lib.relay_diagnostics import (
     generate_relay_issues,
     generate_issues_from_consensus,
     _check_overload_issues,
-    OVERLOAD_THRESHOLD_HOURS,
 )
 from allium.lib.consensus.flag_thresholds import (
     GUARD_BW_NEAR_FRACTION,

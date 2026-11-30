@@ -49,8 +49,6 @@
 {% set has_aroi = relay['aroi_domain'] and relay['aroi_domain'] != 'none' -%}
 {% if has_aroi and base_url and relay['aroi_domain'] in validated_aroi_domains -%}
     {% set operator_url = base_url ~ '/' ~ relay['aroi_domain']|lower|escape ~ '/' -%}
-{% elif has_aroi -%}
-    {% set operator_url = page_ctx.path_prefix ~ 'contact/' ~ relay['contact_md5'] ~ '/' -%}
 {% else -%}
     {% set operator_url = page_ctx.path_prefix ~ 'contact/' ~ relay['contact_md5'] ~ '/' -%}
 {% endif -%}

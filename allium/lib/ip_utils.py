@@ -35,24 +35,21 @@ def safe_parse_ip_address(address_string):
         if address_string.startswith('[') and ']:' in address_string:
             ip_part = address_string.split(']:')[0][1:]  # Remove brackets and port
             parsed_ip = ipaddress.ip_address(ip_part)
-            return str(parsed_ip), 6 if isinstance(parsed_ip, ipaddress.IPv6Address) else 4
 
         # Handle addresses with colons (could be IPv4:port or IPv6)
         elif ':' in address_string:
             # Try parsing as IPv6 first (since IPv6 has multiple colons)
             try:
                 parsed_ip = ipaddress.ip_address(address_string)
-                return str(parsed_ip), 6 if isinstance(parsed_ip, ipaddress.IPv6Address) else 4
             except (ValueError, ipaddress.AddressValueError):
                 # Not a bare IPv6, try as IPv4:port
                 ip_part = address_string.split(':')[0]
                 parsed_ip = ipaddress.ip_address(ip_part)
-                return str(parsed_ip), 6 if isinstance(parsed_ip, ipaddress.IPv6Address) else 4
 
         # Handle bare IP address without port
         else:
             parsed_ip = ipaddress.ip_address(address_string)
-            return str(parsed_ip), 6 if isinstance(parsed_ip, ipaddress.IPv6Address) else 4
+        return str(parsed_ip), parsed_ip.version
 
     except (ValueError, ipaddress.AddressValueError):
         # Invalid IP address format - silently skip

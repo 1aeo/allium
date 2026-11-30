@@ -207,7 +207,7 @@ class IntelligenceEngine:
             template_values['countries_top_3_percentage'] = f"{top_3_weight * 100:.1f}"
             
             # Significant countries (>1% of network)
-            significant_countries = len([c for c in countries if c.get('consensus_weight_fraction', 0) > 0.01])
+            significant_countries = sum(c.get('consensus_weight_fraction', 0) > 0.01 for c in countries)
             template_values['countries_significant_count'] = significant_countries
             
             # Five Eyes concentration - country keys already UPPERCASE
@@ -281,7 +281,7 @@ class IntelligenceEngine:
                     linux_weight += weight
                 elif 'windows' in platform_lower:
                     windows_weight += weight
-                elif 'bsd' in platform_lower or 'freebsd' in platform_lower or 'openbsd' in platform_lower:
+                elif 'bsd' in platform_lower:
                     bsd_weight += weight
             
             template_values['platforms_linux_percentage'] = f"{linux_weight * 100:.1f}"
@@ -483,11 +483,9 @@ class IntelligenceEngine:
             return 0.0
         
         # Calculate Gini coefficient using the standard formula
-        cumulative_sum = 0
         gini_sum = 0
         
         for i, value in enumerate(sorted_values):
-            cumulative_sum += value
             gini_sum += (2 * (i + 1) - n - 1) * value
         
         return gini_sum / (n * total)
@@ -635,10 +633,13 @@ class IntelligenceEngine:
                 )
                 
                 # 4. Performance Insights - using pre-computed data
-                contact_fingerprints = [relay.get('fingerprint') for relay in contact_relays if relay.get('fingerprint')]
-                underutilized_count = sum(1 for fp in contact_fingerprints if fp in self.underutilized_fingerprints)
+                contact_underutilized_fps = [
+                    relay['fingerprint'] for relay in contact_relays
+                    if relay.get('fingerprint') in self.underutilized_fingerprints
+                ]
+                underutilized_count = len(contact_underutilized_fps)
                 underutilized_percentage = round((underutilized_count / total_relays * 100)) if total_relays > 0 else 0
-                contact_underutilized_fps = [fp for fp in contact_fingerprints if fp in self.underutilized_fingerprints][:2]
+                contact_underutilized_fps = contact_underutilized_fps[:2]
                 
                 # Calculate operator position-specific bandwidth, consensus weight, and platform counts
                 # Single loop optimization: collect all per-relay metrics in one pass

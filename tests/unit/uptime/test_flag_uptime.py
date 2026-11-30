@@ -12,17 +12,12 @@ Tests cover:
 - Performance and edge case handling
 """
 
-import statistics
 import unittest
-from unittest.mock import patch, MagicMock
 
 import pytest
 
-from allium.lib.relays import Relays
 from allium.lib.uptime_utils import (
-    _compute_uptime_percentage_and_datapoints,
-    extract_relay_uptime_for_period,
-    calculate_statistical_outliers
+    _compute_uptime_percentage_and_datapoints
 )
 
 

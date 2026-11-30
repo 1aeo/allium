@@ -8,8 +8,6 @@ diagnostics collection, and dependency mapping.
 import time
 from unittest.mock import MagicMock, patch
 
-import pytest
-
 from allium.lib.api_diagnostics import (
     _classify_freshness,
     _collector_document_times,

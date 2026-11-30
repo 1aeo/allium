@@ -3,12 +3,9 @@ Real-world integration tests for allium multi-API system
 Tests actual API calls and integration functionality
 """
 import pytest
-import shutil
 import tempfile
-import time
 
-from allium.lib.coordinator import Coordinator, create_relay_set_with_coordinator
-from allium.lib.workers import fetch_onionoo_details, fetch_onionoo_uptime
+from allium.lib.coordinator import Coordinator
 
 # Test constants
 TEST_BANDWIDTH_URL = "http://invalid.nonexistent.url/bandwidth"

@@ -9,7 +9,7 @@ that will be implemented in the Cloudflare Pages Function.
 import json
 import re
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 # =============================================================================
 # LOAD INDEX
@@ -235,15 +235,6 @@ def validate_data_integrity(index: Dict[str, Any]) -> List[str]:
     if orphan_refs:
         errors.append(f"Found {len(orphan_refs)} orphan family references in relays")
     
-    # Check AS numbers in relays exist in lookups
-    # Note: Some AS numbers may not have names in source data (Onionoo API limitation)
-    # This is a data quality issue, not a code bug - just warn, don't error
-    relay_as = {r.get('as') for r in relays if r.get('as')}
-    missing_as = relay_as - set(lookups.get('as_names', {}).keys())
-    # (Commented out - source data quality issue, not a validation error)
-    # if missing_as:
-    #     errors.append(f"Found {len(missing_as)} AS numbers not in lookups")
-    
     # Check country codes in relays exist in lookups
     relay_cc = {r.get('cc') for r in relays if r.get('cc')}
     missing_cc = relay_cc - set(lookups.get('country_names', {}).keys())
@@ -263,7 +254,6 @@ def run_search_tests(index: Dict[str, Any]) -> List[Tuple[str, str, bool, str]]:
     
     # Get sample data for testing
     sample_relay = relays[0] if relays else None
-    sample_family = families[0] if families else None
     sample_as = list(lookups['as_names'].keys())[0] if lookups['as_names'] else None
     sample_country = list(lookups['country_names'].keys())[0] if lookups['country_names'] else None
     

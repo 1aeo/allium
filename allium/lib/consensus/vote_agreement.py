@@ -7,8 +7,6 @@ relay index.
 import logging
 from collections import Counter
 
-from .consensus_evaluation import compute_flag_consensus
-
 logger = logging.getLogger(__name__)
 
 # MiddleOnly and BadExit are authority penalties, not ordinary disagreement.
@@ -41,14 +39,12 @@ def classify_authority_votes(votes_by_authority, measuring_authorities=None, sta
         key = _authority_key(name)
         if key and key not in stale and isinstance(vote, dict) and vote.get('voted') is not False:
             folded[key] = vote
-    ballots = []
     measured = measurable_votes = measurable_measured = 0
     yes_names = {flag: [] for flag in AGREEMENT_FLAGS}
     no_names = {flag: [] for flag in AGREEMENT_FLAGS}
     measured_by = []
     for name, vote in folded.items():
         flags = set(_flag_list(vote.get('flags')))
-        ballots.append({'voted': True, 'flags': _flag_list(vote.get('flags'))})
         for flag in AGREEMENT_FLAGS:
             (yes_names if flag in flags else no_names)[flag].append(name)
         has_measured = _vote_kb(vote.get('measured')) is not None
@@ -60,15 +56,14 @@ def classify_authority_votes(votes_by_authority, measuring_authorities=None, sta
                 measurable_measured += 1
             if measuring is not None and has_measured:
                 measured_by.append(name)
-    if not ballots:
+    if not folded:
         return None
-    consensus = compute_flag_consensus(ballots)
-    split = [flag for flag in AGREEMENT_FLAGS if flag in consensus['partial_flags']]
+    split = [flag for flag in AGREEMENT_FLAGS if yes_names[flag] and no_names[flag]]
     sides = {}
     for flag in split:
         sides[flag] = {'yes': sorted(yes_names[flag]), 'no': sorted(no_names[flag])}
     return {
-        'voted': consensus['total_voting'],
+        'voted': len(folded),
         'agreed': not split,
         'split_flags': split,
         'measured_count': measured,
@@ -112,7 +107,8 @@ def attach_vote_agreement(
     current_scanners = _without_stale(scanner_authorities, stale, _authority_key)
     publishing = _name_list(current_bw, _authority_key)
     scanners = _name_list(current_scanners, _authority_key)
-    silent = [name for name in scanners if name not in set(publishing)]
+    publishing_set = set(publishing)
+    silent = [name for name in scanners if name not in publishing_set]
     authorities = {'publishing': publishing, 'silent': silent, 'scanners': scanners}
     pairs = []
     for relay in relays or ():
@@ -333,28 +329,14 @@ def _without_stale(names, stale, key):
 
 def _name_list(names, key):
     """Return sorted unique normalized authority names from an iterable."""
-    if isinstance(names, (str, bytes)) or not isinstance(names, (list, tuple, set, frozenset)):
-        return []
-    found = []
-    seen = set()
-    for name in names:
-        folded = key(name)
-        if folded and folded not in seen:
-            seen.add(folded)
-            found.append(folded)
-    found.sort()
-    return found
+    return sorted(_authority_set(names, key))
 
 
 def _flag_list(flags):
     """Flag names, once each. A string is not a list of one-character flags."""
     if isinstance(flags, str) or not isinstance(flags, (list, tuple, set)):
         return []
-    names = []
-    for name in flags:
-        if isinstance(name, str) and name not in names:
-            names.append(name)
-    return names
+    return list(dict.fromkeys(name for name in flags if isinstance(name, str)))
 
 
 def _fingerprint(value):

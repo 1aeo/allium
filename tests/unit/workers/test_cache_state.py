@@ -7,8 +7,7 @@ import pytest
 import tempfile
 import time
 import threading
-from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 
 class TestCacheManagement:
@@ -144,7 +143,7 @@ class TestCacheManagement:
             cache_manager = create_cache_manager(temp_dir)
             
             # Should handle corruption gracefully (returns None for corrupt files)
-            with patch('allium.lib.error_handlers.print') as mock_print:
+            with patch('allium.lib.error_handlers.print'):
                 result = cache_manager.load_cache("corrupted")
                 
                 # Result should be None for corrupted JSON
@@ -166,7 +165,7 @@ class TestCacheManagement:
                 _save_cache(f"worker_{worker_id}", test_data)
                 loaded = _load_cache(f"worker_{worker_id}")
                 results.append(loaded == test_data)
-            except Exception as e:
+            except Exception:
                 results.append(False)
         
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -192,7 +191,7 @@ class TestStateManagement:
     
     def test_state_file_structure(self):
         """Test state file JSON structure and format"""
-        from allium.lib.workers import _mark_ready, _mark_stale, _save_state
+        from allium.lib.workers import _mark_ready, _mark_stale
         
         with tempfile.TemporaryDirectory() as temp_dir:
             state_file = os.path.join(temp_dir, "state.json")
@@ -284,7 +283,7 @@ class TestStateManagement:
                     results.append(status["status"] == "ready")
                 else:
                     results.append(status["status"] == "stale" and status["error"] == f"Error {worker_id}")
-            except Exception as e:
+            except Exception:
                 results.append(False)
         
         with tempfile.TemporaryDirectory() as temp_dir:

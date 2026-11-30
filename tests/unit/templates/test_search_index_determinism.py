@@ -66,6 +66,7 @@ def test_parallel_and_sequential_lookups_agree(tmp_path):
     seq_path = tmp_path / 'seq.json'
     generate_search_index(relays_data, str(par_path), use_parallel=True)
     generate_search_index(relays_data, str(seq_path), use_parallel=False)
+    assert par_path.read_bytes() == seq_path.read_bytes()
     par = json.loads(par_path.read_bytes())
     seq = json.loads(seq_path.read_bytes())
     assert par['lookups'] == seq['lookups']

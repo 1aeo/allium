@@ -10,7 +10,6 @@ This test:
 """
 
 import http.server
-import json
 import os
 import socketserver
 import subprocess

@@ -2,10 +2,9 @@
 
 import hashlib
 import os
-import pytest
 import shutil
 import unittest
-from unittest.mock import Mock, patch, MagicMock
+from unittest.mock import patch
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
@@ -428,7 +427,7 @@ class TestContactTemplateIntegration(unittest.TestCase):
         context_with_measurements['relays']['json']['relay_subset'][0]['measured'] = True
         
         template = self.jinja_env.get_template('contact.html')
-        rendered = template.render(context_with_measurements)
+        template.render(context_with_measurements)
         
         # Should include bandwidth measurement indicators in relay table
         # Note: This would require the template to actually include these indicators
@@ -752,7 +751,7 @@ class TestContactMultiprocessingRegression(unittest.TestCase):
             self.skipTest("Multiprocessing fork context not available")
         
         try:
-            ctx = mp.get_context('fork')
+            mp.get_context('fork')
         except ValueError:
             self.skipTest("Fork context not supported on this platform")
         

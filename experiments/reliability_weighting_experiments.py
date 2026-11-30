@@ -7,13 +7,9 @@ This script analyzes different weighting methodologies for ranking Tor relay ope
 based on reliability, using only Python standard library modules.
 """
 
-import json
 import csv
 import math
-import os
-import statistics
-from collections import defaultdict
-from typing import Dict, List, Tuple, Any
+from typing import Dict, List
 
 # Sample data from the user's image (Top 25 Reliability Masters)
 SAMPLE_DATA = [
@@ -63,7 +59,6 @@ def calculate_weighted_scores(data: List[Dict], method: str) -> List[Dict]:
     
     # Calculate additional metrics
     total_bandwidth = sum(op['bandwidth_mbits'] for op in data)
-    max_relays = max(op['relays'] for op in data)
     
     # Calculate bandwidth share for all operators first
     for operator in data:

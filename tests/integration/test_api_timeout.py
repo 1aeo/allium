@@ -43,7 +43,6 @@ class SlowResponseHandler(http.server.BaseHTTPRequestHandler):
     
     def log_message(self, format, *args):
         """Suppress server logs."""
-        pass
     
     def do_GET(self):
         """Handle GET requests with configurable delay."""

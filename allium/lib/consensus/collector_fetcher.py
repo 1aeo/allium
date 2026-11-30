@@ -452,12 +452,18 @@ def consensus_weight_median(measured_kb, bandwidth_kb, measuring_count):
 
 def document_time(vote):
     """``valid-after`` of a vote as ``YYYY-MM-DD HH:MM:SS`` UTC, else published."""
+    parsed = _vote_datetime(vote)
+    return parsed.strftime('%Y-%m-%d %H:%M:%S') if parsed is not None else None
+
+
+def _vote_datetime(vote):
+    """First valid consensus-period timestamp in a vote, at whole-second precision."""
     if not isinstance(vote, dict):
         return None
     for key in ('vote_time', 'valid_after', 'published'):
         parsed = _parse_utc(vote.get(key))
         if parsed is not None:
-            return parsed.replace(microsecond=0).strftime('%Y-%m-%d %H:%M:%S')
+            return parsed.replace(microsecond=0)
     return None
 
 
@@ -1106,21 +1112,13 @@ class CollectorFetcher:
             identity_bytes = base64.b64decode(identity_b64)
             fingerprint = identity_bytes.hex().upper()
             
-            # Note: parts[4] is date, parts[5] is time, parts[6] is IP
-            # Parse descriptor published timestamp
-            descriptor_published = None
-            try:
-                descriptor_published = f"{parts[4]} {parts[5]}"  # e.g., "2025-12-27 11:01:03"
-            except:
-                pass
-            
             return {
                 'nickname': parts[1],
                 'fingerprint': fingerprint,
                 'ip': parts[6],
                 'or_port': int(parts[7]),
                 'dir_port': int(parts[8]),
-                'descriptor_published': descriptor_published,  # When relay's descriptor was published
+                'descriptor_published': f"{parts[4]} {parts[5]}",  # Descriptor's date and time
                 'flags': [],
                 'bandwidth': None,
                 'measured': None,
@@ -1284,7 +1282,7 @@ class CollectorFetcher:
             in_relays = True
             fingerprint = None
             row = {}
-            for part in line.split():
+            for part in parts:
                 if '=' not in part:
                     continue
                 key, value = part.split('=', 1)
@@ -1406,9 +1404,7 @@ class CollectorFetcher:
             params = vote_data.get('params', {})
             for key in ('use-family-ids', 'use-family-lists'):
                 if key in params:
-                    if key not in family_params:
-                        family_params[key] = {}
-                    family_params[key][auth_name] = params[key]
+                    family_params.setdefault(key, {})[auth_name] = params[key]
 
             if isinstance(vote_data, dict):
                 vote_time = (vote_data.get('vote_time')
@@ -2004,14 +2000,7 @@ def _votes_by_name(relay):
     A non-dict entry is skipped so one corrupt vote cannot abort the page build.
     """
     raw = relay.get('votes') if isinstance(relay, dict) else None
-    if not isinstance(raw, dict):
-        return {}
-    folded = {}
-    for name, vote in raw.items():
-        key = _authority_key(name)
-        if key and isinstance(vote, dict):
-            folded[key] = vote
-    return folded
+    return _votes_folded(raw)
 
 
 def _collect_ipv6_testers(relay_index, votes=None):
@@ -2083,13 +2072,8 @@ def _tester_seen_current(value, now=None):
 
 def _stamp_from_vote(vote):
     """ISO time of a vote, from the consensus period it belongs to."""
-    if not isinstance(vote, dict):
-        return None
-    for key in ('vote_time', 'valid_after', 'published'):
-        parsed = _parse_utc(vote.get(key))
-        if parsed is not None:
-            return parsed.replace(microsecond=0).isoformat()
-    return None
+    parsed = _vote_datetime(vote)
+    return parsed.isoformat() if parsed is not None else None
 
 
 def _votes_folded(votes):

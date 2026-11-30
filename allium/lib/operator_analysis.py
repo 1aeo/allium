@@ -39,22 +39,11 @@ def _build_contact_rankings_index(relay_set):
         return {}
 
     leaderboards = relay_set.json['aroi_leaderboards'].get('leaderboards', {})
-    # Cache get_leaderboard_category_info() results — same category info
-    # is reused across all contacts that win that category.
-    _category_info_cache = {}
-
-    def _category_info(category):
-        info = _category_info_cache.get(category)
-        if info is None:
-            info = get_leaderboard_category_info(category)
-            _category_info_cache[category] = info
-        return info
-
     index = {}
     for category, leaders in leaderboards.items():
         # Bind once per category to avoid repeated dict lookups inside
         # the inner loop.
-        info = _category_info(category)
+        info = get_leaderboard_category_info(category)
         category_name = info['name']
         emoji = info['emoji']
         title = info['title']
@@ -327,15 +316,11 @@ def calculate_operator_reliability(contact_hash, operator_relays, relay_set):
                     period_result['relay_breakdown']
                 )
                 
-                # Add period information to outliers
-                for outlier in outliers['low_outliers']:
-                    outlier['period'] = period
-                for outlier in outliers['high_outliers']:
-                    outlier['period'] = period
-                
-                # Collect outliers from all periods
-                reliability_stats['outliers']['low_outliers'].extend(outliers['low_outliers'])
-                reliability_stats['outliers']['high_outliers'].extend(outliers['high_outliers'])
+                # Annotate and collect both kinds of outlier from this period.
+                for kind, entries in outliers.items():
+                    for outlier in entries:
+                        outlier['period'] = period
+                    reliability_stats['outliers'][kind].extend(entries)
                 
                 # Collect relay data for relay_uptimes
                 for fingerprint, relay_data in period_result['relay_breakdown'].items():
@@ -505,13 +490,9 @@ def calculate_operator_reliability(contact_hash, operator_relays, relay_set):
                 relay_outliers[fp] = outlier
         return list(relay_outliers.values())
     
-    # Deduplicate uptime outliers
-    reliability_stats['outliers']['low_outliers'] = deduplicate_outliers(reliability_stats['outliers']['low_outliers'])
-    reliability_stats['outliers']['high_outliers'] = deduplicate_outliers(reliability_stats['outliers']['high_outliers'])
-    
-    # Deduplicate bandwidth outliers
-    reliability_stats['bandwidth_outliers']['low_outliers'] = deduplicate_outliers(reliability_stats['bandwidth_outliers']['low_outliers'])
-    reliability_stats['bandwidth_outliers']['high_outliers'] = deduplicate_outliers(reliability_stats['bandwidth_outliers']['high_outliers'])
+    for metric in ('outliers', 'bandwidth_outliers'):
+        for kind, entries in reliability_stats[metric].items():
+            reliability_stats[metric][kind] = deduplicate_outliers(entries)
     
     return reliability_stats
 
@@ -1451,14 +1432,13 @@ def calculate_operator_downtime_alerts(contact_hash, operator_relays, contact_da
             # exclusive guard/exit/middle bandwidth denominators.
             downtime_alerts['offline_counts']['total'] += 1
             if 'Exit' in flags:
-                downtime_alerts['offline_counts']['exit'] += 1
-                downtime_alerts['offline_relay_details']['exit_relays'].append(relay_info)
+                role = 'exit'
             elif 'Guard' in flags:
-                downtime_alerts['offline_counts']['guard'] += 1
-                downtime_alerts['offline_relay_details']['guard_relays'].append(relay_info)
+                role = 'guard'
             else:
-                downtime_alerts['offline_counts']['middle'] += 1
-                downtime_alerts['offline_relay_details']['middle_relays'].append(relay_info)
+                role = 'middle'
+            downtime_alerts['offline_counts'][role] += 1
+            downtime_alerts['offline_relay_details'][f'{role}_relays'].append(relay_info)
     
     # Calculate bandwidth impact metrics
     if operator_total_bandwidth > 0:
@@ -1488,28 +1468,14 @@ def calculate_operator_downtime_alerts(contact_hash, operator_relays, contact_da
     
     # Calculate traffic percentages for each relay type (validation against operator totals)
     # This provides the "X% of observed traffic" metrics requested
-    guard_traffic_percentage = 0.0
-    middle_traffic_percentage = 0.0
-    exit_traffic_percentage = 0.0
-    
-    if contact_data.get('guard_bandwidth', 0) > 0:
-        guard_offline_bandwidth = sum(r['bandwidth'] for r in downtime_alerts['offline_relay_details']['guard_relays'])
-        guard_traffic_percentage = (guard_offline_bandwidth / contact_data['guard_bandwidth']) * 100
-        
-    if contact_data.get('middle_bandwidth', 0) > 0:
-        middle_offline_bandwidth = sum(r['bandwidth'] for r in downtime_alerts['offline_relay_details']['middle_relays'])
-        middle_traffic_percentage = (middle_offline_bandwidth / contact_data['middle_bandwidth']) * 100
-        
-    if contact_data.get('exit_bandwidth', 0) > 0:
-        exit_offline_bandwidth = sum(r['bandwidth'] for r in downtime_alerts['offline_relay_details']['exit_relays'])
-        exit_traffic_percentage = (exit_offline_bandwidth / contact_data['exit_bandwidth']) * 100
-    
-    # Add traffic percentages to offline counts for display
-    downtime_alerts['traffic_percentages'] = {
-        'guard': guard_traffic_percentage,
-        'middle': middle_traffic_percentage,
-        'exit': exit_traffic_percentage
-    }
+    downtime_alerts['traffic_percentages'] = {}
+    for role in ('guard', 'middle', 'exit'):
+        total_bandwidth = contact_data.get(f'{role}_bandwidth', 0)
+        percentage = 0.0
+        if total_bandwidth > 0:
+            offline_bandwidth = sum(r['bandwidth'] for r in downtime_alerts['offline_relay_details'][f'{role}_relays'])
+            percentage = offline_bandwidth / total_bandwidth * 100
+        downtime_alerts['traffic_percentages'][role] = percentage
     
     return downtime_alerts
 

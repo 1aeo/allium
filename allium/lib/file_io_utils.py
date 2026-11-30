@@ -144,10 +144,9 @@ class CacheManager(FileIOManager):
         Returns:
             bool: True if successful, False if error
         """
-        cache_filename = f"{cache_key}.json"
         # Compact output: caches are machine-read only, and the indented
         # form was ~4.5x larger (1.1GB vs 240MB for uptime) to write and load.
-        return self.write_json_file(cache_filename, data, indent=None, sort_keys=True)
+        return self.write_json_file(f"{cache_key}.json", data, indent=None, sort_keys=True)
     
     def load_cache(self, cache_key: str) -> Optional[Dict[str, Any]]:
         """
@@ -159,8 +158,7 @@ class CacheManager(FileIOManager):
         Returns:
             dict: Cached data or None if not available
         """
-        cache_filename = f"{cache_key}.json"
-        return self.read_json_file(cache_filename)
+        return self.read_json_file(f"{cache_key}.json")
     
     def get_cache_age(self, cache_key: str) -> Optional[float]:
         """
@@ -169,8 +167,7 @@ class CacheManager(FileIOManager):
         Returns:
             float: Age in seconds or None if file doesn't exist
         """
-        cache_filename = f"{cache_key}.json"
-        file_path = self.get_file_path(cache_filename)
+        file_path = self.get_file_path(f"{cache_key}.json")
         
         if file_path.exists():
             return time.time() - file_path.stat().st_mtime
@@ -195,8 +192,7 @@ class TimestampManager(FileIOManager):
         Returns:
             bool: True if successful, False if error
         """
-        timestamp_filename = f"{api_name}_timestamp.txt"
-        return self.write_text_file(timestamp_filename, timestamp_str)
+        return self.write_text_file(f"{api_name}_timestamp.txt", timestamp_str)
     
     def read_timestamp(self, api_name: str) -> Optional[str]:
         """
@@ -208,8 +204,7 @@ class TimestampManager(FileIOManager):
         Returns:
             str: Timestamp string or None if not available
         """
-        timestamp_filename = f"{api_name}_timestamp.txt"
-        return self.read_text_file(timestamp_filename)
+        return self.read_text_file(f"{api_name}_timestamp.txt")
 
 
 # Convenience functions for backward compatibility

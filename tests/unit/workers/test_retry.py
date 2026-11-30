@@ -6,12 +6,11 @@ and the integration of retry into _fetch_with_cache_fallback().
 """
 
 import socket
-import time
 import errno
 import urllib.error
 
 import pytest
-from unittest.mock import patch, MagicMock, call
+from unittest.mock import patch, MagicMock
 
 from allium.lib.workers import (
     _retry_with_backoff,

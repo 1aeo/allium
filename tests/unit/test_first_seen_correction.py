@@ -9,8 +9,6 @@ codify them.
 import logging
 import re
 
-import pytest
-
 from allium.lib.first_seen_correction import (
     FIRST_SEEN_FLOOR,
     _earliest_uptime_interval,
@@ -546,7 +544,6 @@ def test_progress_logger_called_once_with_summary():
 # ---------------------------------------------------------------------------
 
 def test_logger_shape_agnostic():
-    relay = _make_relay()
     uptime = _make_uptime(periods={
         '5_years': {'first': '2025-03-08 00:00:00', 'interval': 864000, 'values': [999]},
     })

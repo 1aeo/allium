@@ -387,37 +387,25 @@ def _load_cache(api_name):
     return _cache_manager.load_cache(api_name)
 
 
-def _mark_ready(api_name):
-    """
-    Mark API as successfully completed
-    
-    Args:
-        api_name: Name of the API
-    """
+def _set_worker_status(api_name, status, error=None):
+    """Update and persist one worker's status while holding the state lock."""
     with _state_lock:
         _worker_status[api_name] = {
-            "status": "ready",
+            "status": status,
             "timestamp": time.time(),
-            "error": None
+            "error": error,
         }
         _save_state()
+
+
+def _mark_ready(api_name):
+    """Mark an API as successfully completed."""
+    _set_worker_status(api_name, "ready")
 
 
 def _mark_stale(api_name, error_msg):
-    """
-    Mark API as failed/stale
-    
-    Args:
-        api_name: Name of the API
-        error_msg: Error message
-    """
-    with _state_lock:
-        _worker_status[api_name] = {
-            "status": "stale",
-            "timestamp": time.time(),
-            "error": str(error_msg)
-        }
-        _save_state()
+    """Mark an API as failed/stale with its error message."""
+    _set_worker_status(api_name, "stale", str(error_msg))
 
 
 @handle_file_io_errors("save state")
@@ -644,16 +632,10 @@ def _retry_with_backoff(
             # Calculate backoff delay with jitter
             delay = retry_delay_base * (2 ** attempt) + random.random()
 
-            if log_fn:
-                log_fn(
-                    f"{operation_name}: attempt {attempt + 1}/{max_attempts} failed "
-                    f"({type(exc).__name__}), retrying in {delay:.1f}s..."
-                )
-            else:
-                logger.info(
-                    f"{operation_name}: attempt {attempt + 1}/{max_attempts} failed "
-                    f"({type(exc).__name__}), retrying in {delay:.1f}s..."
-                )
+            (log_fn or logger.info)(
+                f"{operation_name}: attempt {attempt + 1}/{max_attempts} failed "
+                f"({type(exc).__name__}), retrying in {delay:.1f}s..."
+            )
 
             time.sleep(delay)
 

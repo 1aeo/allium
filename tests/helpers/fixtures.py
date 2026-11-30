@@ -11,11 +11,9 @@ This module provides:
 
 import json
 import os
-import tempfile
-import time
 import types
 from contextlib import contextmanager
-from unittest.mock import Mock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 from allium.lib.relays import Relays
 

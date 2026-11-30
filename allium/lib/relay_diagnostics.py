@@ -130,15 +130,8 @@ _IPV6_CHECK = (
 
 def _ipv6_issue(severity, title, description, suggestion, doc_ref):
     """One reachability issue. The IPv6 notes all point at the same flag row."""
-    return {
-        'severity': severity,
-        'category': 'reachability',
-        'title': title,
-        'description': description,
-        'suggestion': suggestion,
-        'section': _IPV6_SECTION,
-        'doc_ref': doc_ref,
-    }
+    return _issue(severity, title, description, suggestion, _IPV6_SECTION, doc_ref,
+                  category='reachability')
 
 
 def generate_issues_from_consensus(
@@ -642,10 +635,12 @@ def _displayed_facts(relay, use_bits, now_timestamp, facts):
         relay, now_timestamp, BandwidthFormatter(use_bits=use_bits))['overload']
 
 
-def _issue(severity, title, description, suggestion, section, doc_ref=OVERLOAD_GUIDE_URL):
+def _issue(severity, title, description, suggestion, section, doc_ref=OVERLOAD_GUIDE_URL,
+           category='overload'):
+    """Build an issue with the shared display fields and documentation link."""
     return {
         'severity': severity,
-        'category': 'overload',
+        'category': category,
         'title': title,
         'description': description,
         'suggestion': suggestion,

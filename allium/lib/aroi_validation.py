@@ -2095,15 +2095,8 @@ def get_contact_validation_status(
     )
 
     # Build fingerprint sets for O(1) lookups in templates
-    result['validated_fingerprints'] = {
-        r['fingerprint'] for r in result['validated_relays']}
-    result['unauthorized_fingerprints'] = {
-        r['fingerprint'] for r in result['unauthorized_relays']}
-    result['misconfigured_fingerprints'] = {
-        r['fingerprint'] for r in result['misconfigured_relays']}
-    result['security_incident_fingerprints'] = {
-        r['fingerprint'] for r in result['security_incident_relays']}
-    result['pending_onionoo_fingerprints'] = {
-        r['fingerprint'] for r in result['pending_onionoo_relays']}
+    for category in ('validated', 'unauthorized', 'misconfigured', 'security_incident', 'pending_onionoo'):
+        result[f'{category}_fingerprints'] = {
+            relay['fingerprint'] for relay in result[f'{category}_relays']}
 
     return result

@@ -9,7 +9,6 @@ Updated for new categorization system:
 """
 
 import unittest
-from unittest.mock import Mock
 
 from allium.lib.aroi_validation import (
     calculate_aroi_validation_metrics,
@@ -501,7 +500,6 @@ class TestAROIValidation(unittest.TestCase):
         
         # Each unique error should count 1 operator, not multiple relays
         # DNS error affects 1 operator (op2), SSL error affects 1 operator (op3)
-        error_counts = {error: count for error, count in metrics['operator_error_top5']}
         
         # Find DNS and SSL errors
         dns_count = next((count for error, count in metrics['operator_error_top5'] if 'DNS' in error), 0)
@@ -1181,7 +1179,6 @@ class TestAROIValidationV3(unittest.TestCase):
         and represent UTC. Catches accidental introduction of deprecated
         datetime.utcnow() (deprecated in Python 3.12+, scheduled removal
         in a future release)."""
-        import re
         from allium.lib.aroi_validation import (
             _check_aroi_fields, get_aroi_warnings_log, reset_aroi_warnings_log,
         )

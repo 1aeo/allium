@@ -13,7 +13,7 @@ Prevents future regressions where missing API fields cause blank or broken displ
 """
 
 import unittest
-from unittest.mock import Mock, MagicMock, patch
+from unittest.mock import MagicMock
 
 from allium.lib.aroileaders import _calculate_aroi_leaderboards
 

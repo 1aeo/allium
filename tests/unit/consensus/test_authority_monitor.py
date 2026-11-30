@@ -13,7 +13,7 @@ Current directory authorities (as of 2025):
 
 import pytest
 from datetime import datetime, timezone
-from unittest.mock import Mock, patch, MagicMock
+from unittest.mock import patch, MagicMock
 
 from allium.lib.consensus.authority_monitor import (
     AuthorityMonitor,
@@ -257,7 +257,7 @@ class TestAuthorityMonitor:
                 'checked_at': datetime.now(timezone.utc).isoformat(),
             }
             
-            result = monitor.check_all_authorities(force=True)
+            monitor.check_all_authorities(force=True)
             
             # Verify check_authority was called
             assert mock_check.called

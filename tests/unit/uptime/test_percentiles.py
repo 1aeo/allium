@@ -6,7 +6,6 @@ functionality added in the network uptime percentiles feature.
 """
 
 import unittest
-from unittest.mock import Mock, patch
 
 from allium.lib.uptime_utils import (
     calculate_network_uptime_percentiles,

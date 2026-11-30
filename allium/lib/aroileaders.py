@@ -13,7 +13,7 @@ from .aroi_validation import classify_v3_tier as _classify_v3_tier_local
 
 # Import centralized country utilities
 from .country_utils import (
-    count_non_eu_countries, 
+    is_eu_political,
     calculate_diversity_score, 
     calculate_geographic_achievement,
     calculate_operator_as_diversity_score,
@@ -595,7 +595,7 @@ def _collect_operator_metrics(relays_instance):
 
         # Country breakdowns, running count, veteran first_seen, and rare-AS
         # tracking (merged into the same loop - previously 7 extra passes)
-        operator_countries = []          # per-relay country list (non-EU VOLUME metric)
+        non_eu_count = 0                 # per-relay volume, distinct from country breadth
         all_country_breakdown = {}       # country -> relay count
         non_eu_country_breakdown = {}    # country -> relay count (non-EU only)
         country_bandwidth = {}           # country -> observed bandwidth sum
@@ -626,7 +626,7 @@ def _collect_operator_metrics(relays_instance):
                 # Country breakdowns + per-country bandwidth (rare-country
                 # metrics are derived from these after the loop, once the
                 # operator's rare-country set is known)
-                operator_countries.append(relay_country)
+                non_eu_count += not is_eu_political(relay_country)
                 all_country_breakdown[relay_country] = all_country_breakdown.get(relay_country, 0) + 1
                 country_bandwidth[relay_country] = country_bandwidth.get(relay_country, 0) + relay_bandwidth
                 if relay_country not in EU_POLITICAL_REGION:
@@ -748,9 +748,6 @@ def _collect_operator_metrics(relays_instance):
         unique_ipv4_count = len(unique_ipv4_addresses)
         unique_ipv6_count = len(unique_ipv6_addresses)
         validated_country_count = len(validated_countries)
-        
-        # Non-EU country detection (per-relay country list collected in main loop)
-        non_eu_count = count_non_eu_countries(operator_countries, use_political=True)
         
         # Rare/frontier countries (using pre-calculated rare countries from above).
         # Countries are already UPPERCASE from _preprocess_template_data();

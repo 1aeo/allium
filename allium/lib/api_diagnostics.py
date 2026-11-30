@@ -273,9 +273,6 @@ def _classify_freshness(cache_age_seconds, cache_max_age_hours, worker_status):
     Returns:
         str: One of "fresh", "aging", "stale", "unavailable"
     """
-    if cache_age_seconds is None and worker_status is None:
-        return "unavailable"
-
     if worker_status == "stale":
         return "stale"
 
@@ -434,13 +431,11 @@ def _format_ciissversion_rows(ciissversion_declared):
             return (0, int(k), '')   # numeric first, ascending by int value
         except (TypeError, ValueError):
             return (1, 0, k)         # non-numeric last, alpha by key
-    items = sorted(ciissversion_declared.items(), key=_sort_key)
-    for k, v in items:
-        is_none = (k == 'none')
+    for k, v in sorted(ciissversion_declared.items(), key=_sort_key):
         rows.append({
             'key': k,
             'count': v,
-            'is_none': is_none,
+            'is_none': k == 'none',
             # v3 is highlighted (blue, recommended); everything else
             # (v1, v2, unknown future versions, 'none') uses neutral grey.
             'badge_color': '#007bff' if k == '3' else '#6c757d',
@@ -709,16 +704,16 @@ def collect_api_diagnostics(relay_set, args):
 
     # Overall status
     all_freshness = [a["freshness"] for a in api_diagnostics if a["enabled"]]
-    overall = _worst_freshness(all_freshness) if all_freshness else "unavailable"
-    enabled_count = sum(1 for a in api_diagnostics if a["enabled"])
+    overall = _worst_freshness(all_freshness)
+    enabled_count = len(all_freshness)
 
     if overall == "fresh":
         overall_label = f"ALL SYSTEMS FRESH -- {enabled_count}/{len(api_diagnostics)} Data Sources Healthy"
     elif overall == "aging":
-        aging_count = sum(1 for f in all_freshness if f == "aging")
+        aging_count = all_freshness.count("aging")
         overall_label = f"{aging_count} SOURCE{'S' if aging_count != 1 else ''} AGING -- Data approaching refresh"
     elif overall == "stale":
-        stale_count = sum(1 for f in all_freshness if f == "stale")
+        stale_count = all_freshness.count("stale")
         overall_label = f"{stale_count} STALE SOURCE{'S' if stale_count != 1 else ''} -- Some site data may be outdated"
     else:
         overall_label = "DATA SOURCES UNAVAILABLE"

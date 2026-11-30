@@ -76,28 +76,23 @@ def calculate_network_totals(relay_set):
         if is_exit:
             total_exit_bandwidth += observed_bandwidth
         
-        # Consensus weight calculations (existing logic - matches primary role assignment)
+        # Consensus weights and primary counts use the same Exit > Guard > Middle role.
         if is_exit:
             total_exit_cw += consensus_weight
-        elif is_guard:
-            total_guard_cw += consensus_weight
-        else:
-            total_middle_cw += consensus_weight
-            
-        # Primary Role counting (Exit > Guard > Middle priority)
-        if is_exit:
             primary_counts["exit"] += 1
         elif is_guard:
+            total_guard_cw += consensus_weight
             primary_counts["guard"] += 1
         else:
+            total_middle_cw += consensus_weight
             primary_counts["middle"] += 1
             
         # Role Categories counting (four mutually exclusive categories)
         if is_guard and is_exit:
             categories_counts["guard_exit"] += 1
-        elif is_guard and not is_exit:
+        elif is_guard:
             categories_counts["guard_only"] += 1
-        elif is_exit and not is_guard:
+        elif is_exit:
             categories_counts["exit_only"] += 1
         else:
             categories_counts["middle"] += 1
@@ -187,44 +182,45 @@ def sort_relay(relay_set, relay, idx, k, v, cw, cw_fraction):
         if k == "contact":
             relay_set.json["sorted"][k][v]["country_counts"] = {}
 
+    group = relay_set.json["sorted"][k][v]
     bw = relay["observed_bandwidth"]
     # Use the consensus weight passed from _categorize (no repeated dict lookup)
-    relay_set.json["sorted"][k][v]["relays"].append(idx)
-    relay_set.json["sorted"][k][v]["bandwidth"] += bw
+    group["relays"].append(idx)
+    group["bandwidth"] += bw
 
     if "Exit" in relay["flags"]:
-        relay_set.json["sorted"][k][v]["exit_count"] += 1
-        relay_set.json["sorted"][k][v]["exit_bandwidth"] += bw
-        relay_set.json["sorted"][k][v]["exit_consensus_weight"] += cw
+        group["exit_count"] += 1
+        group["exit_bandwidth"] += bw
+        group["exit_consensus_weight"] += cw
     elif "Guard" in relay["flags"]:
-        relay_set.json["sorted"][k][v]["guard_count"] += 1
-        relay_set.json["sorted"][k][v]["guard_bandwidth"] += bw
-        relay_set.json["sorted"][k][v]["guard_consensus_weight"] += cw
+        group["guard_count"] += 1
+        group["guard_bandwidth"] += bw
+        group["guard_consensus_weight"] += cw
     else:
-        relay_set.json["sorted"][k][v]["middle_count"] += 1
-        relay_set.json["sorted"][k][v]["middle_bandwidth"] += bw
-        relay_set.json["sorted"][k][v]["middle_consensus_weight"] += cw
+        group["middle_count"] += 1
+        group["middle_bandwidth"] += bw
+        group["middle_consensus_weight"] += cw
 
     # Add consensus weight tracking
     # Accumulate both raw consensus_weight and the fraction (API or computed)
     if relay.get("consensus_weight"):
-        relay_set.json["sorted"][k][v]["consensus_weight"] += relay["consensus_weight"]
+        group["consensus_weight"] += relay["consensus_weight"]
     # Accumulate fraction - uses API value when available, computed fallback otherwise
-    relay_set.json["sorted"][k][v]["consensus_weight_fraction"] += cw_fraction
+    group["consensus_weight_fraction"] += cw_fraction
 
     if k == "as":
         # relay["country"] is already UPPERCASE from _preprocess_template_data()
-        relay_set.json["sorted"][k][v]["country"] = relay.get("country")
-        relay_set.json["sorted"][k][v]["country_name"] = relay.get("country_name") or relay.get("country", "")
-        relay_set.json["sorted"][k][v]["as_name"] = relay.get("as_name")
+        group["country"] = relay.get("country")
+        group["country_name"] = relay.get("country_name") or relay.get("country", "")
+        group["as_name"] = relay.get("as_name")
     
     if k == "country":
         # Set country name for countries - truncate to 32 characters as requested
         # relay["country"] is already UPPERCASE from _preprocess_template_data()
         full_country_name = relay.get("country_name") or relay.get("country", "")
         truncated_country_name = full_country_name[:32] if len(full_country_name) > 32 else full_country_name
-        relay_set.json["sorted"][k][v]["country_name"] = truncated_country_name
-        relay_set.json["sorted"][k][v]["country_name_full"] = full_country_name
+        group["country_name"] = truncated_country_name
+        group["country_name_full"] = full_country_name
 
     if k in ("family", "contact", "country", "platform", "as"):
         # Families, contacts, countries, platforms, and networks benefit from additional tracking data:
@@ -235,41 +231,41 @@ def sort_relay(relay_set, relay, idx, k, v, cw, cw_fraction):
         # - For countries, platforms, and networks: also track unique contacts and families
         if k in ("country", "platform", "as"):
             # Track unique contacts, families, and AROI domains for countries, platforms, and networks
-            if not relay_set.json["sorted"][k][v].get("unique_contact_set"):
-                relay_set.json["sorted"][k][v]["unique_contact_set"] = set()
-            if not relay_set.json["sorted"][k][v].get("unique_family_set"):
-                relay_set.json["sorted"][k][v]["unique_family_set"] = set()
-            if not relay_set.json["sorted"][k][v].get("unique_aroi_set"):
-                relay_set.json["sorted"][k][v]["unique_aroi_set"] = set()
-            if not relay_set.json["sorted"][k][v].get("aroi_to_contact_map"):
-                relay_set.json["sorted"][k][v]["aroi_to_contact_map"] = {}
+            if not group.get("unique_contact_set"):
+                group["unique_contact_set"] = set()
+            if not group.get("unique_family_set"):
+                group["unique_family_set"] = set()
+            if not group.get("unique_aroi_set"):
+                group["unique_aroi_set"] = set()
+            if not group.get("aroi_to_contact_map"):
+                group["aroi_to_contact_map"] = {}
             
             # Add this relay's contact hash to the country/platform/network's unique contacts
             # Use the pre-computed contact_md5 which includes unified AROI domain grouping
             c_hash = relay.get("contact_md5", "")
             if c_hash:
-                relay_set.json["sorted"][k][v]["unique_contact_set"].add(c_hash)
+                group["unique_contact_set"].add(c_hash)
             
             # Add this relay's AROI domain to the country/platform/network's unique AROI domains
             aroi_domain = relay.get("aroi_domain", "")
             if aroi_domain and aroi_domain != "none" and aroi_domain.strip():
-                relay_set.json["sorted"][k][v]["unique_aroi_set"].add(aroi_domain)
+                group["unique_aroi_set"].add(aroi_domain)
                 # APPROACH 1 ENHANCEMENT: Build AROI-to-contact mapping during categorization
-                relay_set.json["sorted"][k][v]["aroi_to_contact_map"][aroi_domain] = c_hash
+                group["aroi_to_contact_map"][aroi_domain] = c_hash
             
             # Add this relay's family to the country/platform/network's unique families
             if relay.get("effective_family") and len(relay["effective_family"]) > 1:
                 # Use the first family member as the family identifier
                 family_id = relay["effective_family"][0]
-                relay_set.json["sorted"][k][v]["unique_family_set"].add(family_id)
+                group["unique_family_set"].add(family_id)
         if k in ("family", "contact", "as"):
             # Count measured relays
             if relay.get("measured"):
-                relay_set.json["sorted"][k][v]["measured_count"] += 1 
+                group["measured_count"] += 1
         
-        relay_set.json["sorted"][k][v]["contact"] = relay.get("contact", "")
-        relay_set.json["sorted"][k][v]["contact_md5"] = relay.get("contact_md5", "")
-        relay_set.json["sorted"][k][v]["aroi_domain"] = relay.get("aroi_domain", "")
+        group["contact"] = relay.get("contact", "")
+        group["contact_md5"] = relay.get("contact_md5", "")
+        group["aroi_domain"] = relay.get("aroi_domain", "")
 
         # Item 3 (variant-aware list views): track distinct raw ContactInfo
         # strings per contact group so list-view tooltips can stop showing
@@ -279,12 +275,12 @@ def sort_relay(relay_set, relay, idx, k, v, cw, cw_fraction):
         # ONLY for contact groups (the only listing where the operator-
         # detail page is the authoritative variant view).
         if k == "contact":
-            cv_set = relay_set.json["sorted"][k][v].get("_contact_variant_set")
+            cv_set = group.get("_contact_variant_set")
             if cv_set is None:
                 cv_set = set()
-                relay_set.json["sorted"][k][v]["_contact_variant_set"] = cv_set
+                group["_contact_variant_set"] = cv_set
             cv_set.add(relay.get("contact", "") or "")
-            relay_set.json["sorted"][k][v]["contact_variant_count"] = len(cv_set)
+            group["contact_variant_count"] = len(cv_set)
             # NOTE: _contact_variant_set is a Python set — not JSON-
             # serialisable. It's removed by calculate_contact_derived_data()
             # in a single finalisation pass after categorisation completes,
@@ -296,20 +292,20 @@ def sort_relay(relay_set, relay, idx, k, v, cw, cw_fraction):
         # Track country counts for contacts (primary country calculation)
         # relay["country"] is already UPPERCASE from _preprocess_template_data()
         if k == "contact" and (country := relay.get("country")):
-            relay_set.json["sorted"][k][v]["country_counts"][country] = \
-                relay_set.json["sorted"][k][v]["country_counts"].get(country, 0) + 1
+            group["country_counts"][country] = \
+                group["country_counts"].get(country, 0) + 1
 
         # Track unique AS numbers for this family/contact/country/platform/network
         relay_as = relay.get("as")
         if relay_as:
-            relay_set.json["sorted"][k][v]["unique_as_set"].add(relay_as)
+            group["unique_as_set"].add(relay_as)
 
         # update the first_seen parameter to always contain the oldest
         # relay's first_seen date
-        if not relay_set.json["sorted"][k][v].get("first_seen"):
-            relay_set.json["sorted"][k][v]["first_seen"] = relay["first_seen"]
-        elif relay_set.json["sorted"][k][v]["first_seen"] > relay["first_seen"]:
-            relay_set.json["sorted"][k][v]["first_seen"] = relay["first_seen"]
+        if not group.get("first_seen"):
+            group["first_seen"] = relay["first_seen"]
+        elif group["first_seen"] > relay["first_seen"]:
+            group["first_seen"] = relay["first_seen"]
 
 def categorize(relay_set):
     """
@@ -349,10 +345,8 @@ def categorize(relay_set):
         for flag in relay["flags"]:
             sort_relay(relay_set, relay, idx, "flag", flag, cw, cw_fraction)
 
-        if relay.get("effective_family"):
+        if relay.get("effective_family") and len(relay["effective_family"]) > 1:
             for member in relay["effective_family"]:
-                if not len(relay["effective_family"]) > 1:
-                    continue
                 sort_relay(relay_set, relay, idx, "family", member, cw, cw_fraction)
 
         sort_relay(relay_set, 
@@ -401,9 +395,8 @@ def calculate_consensus_weight_fractions(relay_set, total_guard_cw, total_middle
     total_consensus_weight = total_guard_cw + total_middle_cw + total_exit_cw
     
     # Calculate fractions for each group using the provided network-wide totals
-    for k in relay_set.json["sorted"]:
-        for v in relay_set.json["sorted"][k]:
-            item = relay_set.json["sorted"][k][v]
+    for groups in relay_set.json["sorted"].values():
+        for item in groups.values():
             
             # Overall consensus_weight_fraction is already accumulated from relay fractions
             # (using API values when available, computed fallback otherwise)
@@ -478,10 +471,7 @@ def calculate_and_cache_family_statistics(relay_set, total_guard_cw, total_middl
         
         # Remove self-reference from effective family and check if there are other members
         relay_fingerprint = relay.get('fingerprint', '')
-        if relay_fingerprint in effective_family:
-            effective_family = [fp for fp in effective_family if fp != relay_fingerprint]
-        
-        has_effective = len(effective_family) > 0
+        has_effective = any(fp != relay_fingerprint for fp in effective_family)
         has_alleged = len(alleged_family) > 0
         
         if not has_effective and not has_alleged:
@@ -586,27 +576,18 @@ def finalize_unique_as_counts(relay_set):
     _cw_thresholds = compute_as_cw_thresholds(relay_set.json.get('sorted', {}).get('as', {}))
     for category in ["family", "contact", "country", "platform", "as"]:
         if category in relay_set.json["sorted"]:
-            for key, data in relay_set.json["sorted"][category].items():
-                if "unique_as_set" in data:
-                    data["unique_as_count"] = len(data["unique_as_set"])
-                    # Remove the set to save memory and avoid JSON serialization issues
-                    del data["unique_as_set"]
-                else:
-                    # Fallback in case unique_as_set wasn't initialized
-                    data["unique_as_count"] = 0
+            for data in relay_set.json["sorted"][category].values():
+                # Convert and discard temporary sets to keep the stored groups serializable.
+                data["unique_as_count"] = len(data.pop("unique_as_set", ()))
                 
                 # Handle country, platform, and network-specific unique counts
-                if category == "country" or category == "platform" or category == "as":
+                if category in ("country", "platform", "as"):
                     # Handle family counts using the existing logic
-                    if "unique_family_set" in data:
-                        data["unique_family_count"] = len(data["unique_family_set"])
-                        del data["unique_family_set"]
-                    else:
-                        data["unique_family_count"] = 0
+                    data["unique_family_count"] = len(data.pop("unique_family_set", ()))
                         
                     # APPROACH 1 SIMPLIFIED: Use already-built sets and mappings from sort_relay()
-                    unique_aroi_domains = data.get("unique_aroi_set", set())
-                    unique_contact_hashes = data.get("unique_contact_set", set())
+                    unique_aroi_domains = sorted(data.get("unique_aroi_set", ()))
+                    unique_contact_hashes = sorted(data.get("unique_contact_set", ()))
                     # aroi_to_contact_map already built during sort_relay(), no need to rebuild
                     
                     # APPROACH 1: Simplified HTML generation from existing data
@@ -617,7 +598,7 @@ def finalize_unique_as_counts(relay_set):
                     # Add AROI domain links first
                     # HTML-escape AROI domains and base_url to prevent XSS
                     # (domains shouldn't contain HTML chars, but defense-in-depth)
-                    for aroi in sorted(unique_aroi_domains):
+                    for aroi in unique_aroi_domains:
                         if aroi and aroi != "none":
                             safe_aroi = _html.escape(aroi)
                             contact_hash = aroi_map.get(aroi, "")
@@ -633,16 +614,16 @@ def finalize_unique_as_counts(relay_set):
                                 aroi_contact_html_items.append(safe_aroi)
                     
                     # Add non-AROI contact links (truncated to 8 characters)
-                    for contact_hash in sorted(unique_contact_hashes):
+                    for contact_hash in unique_contact_hashes:
                         if contact_hash and contact_hash not in used_contacts:
                             aroi_contact_html_items.append(f'<a href="../../contact/{contact_hash}/">{contact_hash[:8]}</a>')
                     
                     # Store results
                     data["unique_aroi_contact_html"] = ", ".join(aroi_contact_html_items)
                     data["unique_aroi_count"] = len(unique_aroi_domains)
-                    data["unique_aroi_list"] = sorted(unique_aroi_domains)
+                    data["unique_aroi_list"] = unique_aroi_domains
                     data["unique_contact_count"] = len(unique_contact_hashes)
-                    data["unique_contact_list"] = sorted(unique_contact_hashes)
+                    data["unique_contact_list"] = unique_contact_hashes
                     
                     # Pre-compute AS rarity scores using dynamic thresholds
                     if category == "as":
