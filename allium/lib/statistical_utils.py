@@ -8,6 +8,7 @@ This module consolidates statistical calculations that were duplicated across:
 - relays.py (z-score calculations)
 """
 
+import math
 import statistics
 import sys
 from typing import List, Dict, Optional
@@ -41,6 +42,10 @@ class StatisticalUtils:
         """
         if not data:
             return 0.0
+        if percentile <= 0:
+            return data[0]
+        if percentile >= 100:
+            return data[-1]
         
         n = len(data)
         if n == 1:
@@ -88,13 +93,13 @@ class StatisticalUtils:
                 quantile_values = statistics.quantiles(sorted_data, n=100, method='inclusive')
                 percentiles = {}
                 for p in percentile_list:
-                    if p == 0:
+                    if p <= 0:
                         percentiles[f'{p}th'] = sorted_data[0]
-                    elif p == 100:
+                    elif p >= 100:
                         percentiles[f'{p}th'] = sorted_data[-1]
                     elif p == 50:
                         percentiles[f'{p}th'] = statistics.median(sorted_data)
-                    elif not isinstance(p, int):
+                    elif isinstance(p, bool) or not isinstance(p, int):
                         percentiles[f'{p}th'] = StatisticalUtils.calculate_percentile(sorted_data, p)
                     else:
                         # Convert percentile to quantile index (1-based to 0-based)
@@ -195,6 +200,8 @@ class StatisticalUtils:
         try:
             mean_value = statistics.mean(values)
             std_dev = statistics.stdev(values)
+            if std_dev <= 0 or not math.isfinite(std_dev) or not math.isfinite(mean_value):
+                return {'low_outliers': [], 'high_outliers': []}
             
             low_threshold = mean_value - (std_dev_threshold * std_dev)
             high_threshold = mean_value + (std_dev_threshold * std_dev)

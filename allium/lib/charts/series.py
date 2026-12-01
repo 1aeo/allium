@@ -43,6 +43,19 @@ def _slots(first, interval, count):
     return tuple(first + i * step for i in range(count)) if first else ()
 
 
+def _valid_interval(value):
+    """Non-negative integral slot interval in seconds, or None when invalid."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        if not math.isfinite(value) or value < 0:
+            return None
+        step = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return step if step == value else None
+
+
 def _point_scale(block, scale, factor):
     """Finite, non-negative conversion scale, or None for malformed history metadata."""
     value = factor if block.get("factor") is None else block["factor"]
@@ -55,11 +68,21 @@ def _point_scale(block, scale, factor):
     return combined if math.isfinite(combined) and combined >= 0 else None
 
 
-def _iter_points(block, scale=1.0, since=None, factor=1.0, slot_slice=None):
+def _iter_points(block, scale=1.0, since=None, factor=1.0, slot_slice=None, max_raw=None, max_scaled=None):
     """Yield finite numeric slots lazily, sharing validation with interval voting."""
-    block = block or {}
-    values = block.get("values") or ()
-    times = _slots(parse_onionoo_timestamp(block.get("first")), int(block.get("interval") or 0), len(values))
+    if not isinstance(block, dict):
+        return
+    values = block.get("values")
+    if not isinstance(values, (list, tuple)) or not values:
+        return
+    raw_interval = block.get("interval")
+    interval = 0 if raw_interval is None else _valid_interval(raw_interval)
+    if interval is None or (interval == 0 and len(values) > 1):
+        return
+    try:
+        times = _slots(parse_onionoo_timestamp(block.get("first")), interval, len(values))
+    except OverflowError:
+        return
     scale = _point_scale(block, scale, factor)
     if scale is None:
         return
@@ -69,10 +92,12 @@ def _iter_points(block, scale=1.0, since=None, factor=1.0, slot_slice=None):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             continue
         try:
+            if not math.isfinite(value) or value < 0 or (max_raw is not None and value > max_raw):
+                continue
             scaled = value * scale
         except OverflowError:
             continue
-        if math.isfinite(scaled):
+        if math.isfinite(scaled) and (max_scaled is None or scaled <= max_scaled):
             yield stamp, scaled
 
 
@@ -88,18 +113,26 @@ def points(block, scale=1.0, since=None, factor=1.0):
 
 def _iter_uptime_points(block, key, windows, relay=None, section=None):
     """Yield the plotted uptime window without retaining every relay's expanded map."""
-    if _point_scale(block or {}, 100.0, DEFAULT_UPTIME_FACTOR) is None:
+    if not isinstance(block, dict):
+        return
+    if _point_scale(block, 100.0, DEFAULT_UPTIME_FACTOR) is None:
         return  # invalid samples must not reappear as synthetic offline padding
-    where = block_window(block or {}, key, windows, relay, section)
+    where = block_window(block, key, windows, relay, section)
     if where is None:
-        yield from _iter_points(block, 100.0, factor=DEFAULT_UPTIME_FACTOR)
+        yield from _iter_points(
+            block, 100.0, factor=DEFAULT_UPTIME_FACTOR, max_raw=999, max_scaled=100.0 + 1e-9,
+        )
         return
     lo, hi, padding, credit = where
-    yield from _iter_points(block, 100.0, factor=DEFAULT_UPTIME_FACTOR, slot_slice=slice(lo, hi))
+    yield from _iter_points(
+        block, 100.0, factor=DEFAULT_UPTIME_FACTOR, slot_slice=slice(lo, hi),
+        max_raw=999, max_scaled=100.0 + 1e-9,
+    )
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     for i, midpoint in enumerate(padding):
         value = credit * 100.0 if i == 0 else 0.0
-        if math.isfinite(value):
-            yield datetime.fromtimestamp(midpoint, timezone.utc), value
+        if math.isfinite(value) and 0.0 <= value <= 100.0 + 1e-9:
+            yield epoch + timedelta(seconds=midpoint), value
 
 
 def uptime_points(block, key, windows, relay=None, section=None):
@@ -176,7 +209,10 @@ def active_ratio(write, read):
 def throughput(bandwidth_row, key, since=None):
     """One relay's write and read in Mbit/s for an Onionoo period (see ``_aligned``)."""
     write, read = _blocks(bandwidth_row, key)
-    return _aligned(points(write, MBIT, since), points(read, MBIT, since), int(write.get("interval") or 0))
+    step = _valid_interval(write.get("interval"))
+    if not step:
+        return None
+    return _aligned(points(write, MBIT, since), points(read, MBIT, since), step)
 
 
 def _slotted(pts, step, interval):
@@ -316,15 +352,15 @@ def operator_uptime(members, uptime_map, key, windows):
         section = uptime_section(uptime_map, relay["fingerprint"])
         for period in _periods_from(key):
             block = _mapping(section.get(period))
-            step = block.get("interval")
-            if isinstance(step, bool) or not isinstance(step, int) or step <= 0:
+            step = _valid_interval(block.get("interval"))
+            if not step:
                 continue
             try:
                 raw = uptime_points(block, period, windows, relay, section)
             except Exception:  # noqa: BLE001 -- one bad history must not drop the operator chart
                 continue
             pts = {t: value for t, value in raw.items()
-                   if value == value and value not in (float("inf"), float("-inf"))}
+                   if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)}
             if not pts:  # nulls or NaN only: try a shorter period instead of voting this interval
                 continue
             histories.append((period == key, step, pts, relay))
@@ -343,7 +379,9 @@ def operator_uptime(members, uptime_map, key, windows):
             continue
         for t, value in pts.items():
             total, count = bins.get(t, (0.0, 0))
-            bins[t] = (total + value, count + 1)
+            new_total = total + value
+            if math.isfinite(new_total):
+                bins[t] = (new_total, count + 1)
         lasts.append((max(pts), relay.get("running") is False))  # latest finite point, not a trailing NaN
     end = _reported_end(lasts, interval)
     ts = sorted(t for t in bins if end is not None and t <= end)
@@ -417,8 +455,10 @@ def network_uptime(relays, uptime_map, key, windows):
         except Exception:  # noqa: BLE001 -- a later malformed slot must not drop the network chart
             continue
         for stamp, value in drawn.items():
-            totals[stamp] = totals.get(stamp, 0.0) + value
-            counts[stamp] = counts.get(stamp, 0) + 1
+            new_total = totals.get(stamp, 0.0) + value
+            if math.isfinite(new_total):
+                totals[stamp] = new_total
+                counts[stamp] = counts.get(stamp, 0) + 1
     busiest = max(counts.values(), default=0)
     ts = sorted(totals)
     # Only the trailing edge: a padded slot after the history, not the early years of a long period.

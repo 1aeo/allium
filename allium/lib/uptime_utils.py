@@ -86,7 +86,7 @@ def _compute_uptime_measurement(uptime_values, factor=None, padded=0, credit=0.0
             - datapoints: Count of valid raw data points, even when metadata is invalid
             - status: valid, low_uptime, insufficient_data, no_data, or invalid_data
     """
-    if not uptime_values:
+    if not isinstance(uptime_values, (list, tuple)) or not uptime_values:
         return 0.0, 0, 'no_data'
     
     # OPTIMIZATION: Single pass - filter, count, and sum simultaneously
@@ -147,10 +147,12 @@ def _network_null_slots(blocks, start, end, step):
     slots = (end - start) // step
     covers, nulls = [0] * (slots + 1), [0] * slots  # blocks starting/ending at each slot; blocks null there
     for block in blocks:
-        first = parse_onionoo_timestamp(block.get('first'))
-        if first is None:
+        if not isinstance(block, dict):
             continue
-        values = block['values']
+        first = parse_onionoo_timestamp(block.get('first'))
+        values = block.get('values')
+        if first is None or not isinstance(values, (list, tuple)) or not values:
+            continue
         offset, off_grid = divmod(int(first.timestamp()) - start - step // 2, step)  # window slot of values[0]
         lo, hi = max(offset, 0), min(offset + len(values), slots)
         if off_grid or lo >= hi:
@@ -190,21 +192,34 @@ def uptime_windows(uptime_data):
         seconds and null_slots a frozenset of window slot indices; empty without
         relays_published
     """
-    if not uptime_data:
+    if not isinstance(uptime_data, dict) or not uptime_data:
         return {}
     windows = uptime_data.get('_onionoo_uptime_windows')
     if windows is not None:
         return windows
     published = parse_onionoo_timestamp(uptime_data.get('relays_published'))
+    relays = uptime_data.get('relays')
+    if not isinstance(relays, (list, tuple)):
+        relays = ()
     windows = {}
     for period in ONIONOO_UPTIME_GRAPHS:
         window = onionoo_uptime_window(published, period)
         if window is None:
             continue
         start, end, step = window
-        blocks = [block for block in (((relay.get('uptime') or {}).get(period) or {})
-                                      for relay in uptime_data.get('relays') or ())
-                  if block.get('values') and block.get('interval') == step]
+        blocks = []
+        for relay in relays:
+            if not isinstance(relay, dict):
+                continue
+            uptime_section = relay.get('uptime')
+            if not isinstance(uptime_section, dict):
+                continue
+            block = uptime_section.get(period)
+            if (isinstance(block, dict)
+                    and isinstance(block.get('values'), (list, tuple)) and block['values']
+                    and not isinstance(block.get('interval'), bool)
+                    and block.get('interval') == step):
+                blocks.append(block)
         newest = max((int(last.timestamp()) + step // 2
                       for last in (parse_onionoo_timestamp(block.get('last')) for block in blocks)
                       if last is not None), default=None)
@@ -226,27 +241,53 @@ def _last_hours_credit(block_end, step, relay, fine, flag):
     hours after its own end are counted as running: the relay was in the
     consensus at L (with the flag, for a flag history, if it still lists it).
     """
-    last_seen = parse_onionoo_timestamp((relay or {}).get('last_seen'))
+    relay = relay if isinstance(relay, dict) else {}
+    last_seen = parse_onionoo_timestamp(relay.get('last_seen'))
     if last_seen is None:
         return 0.0
     until = min(int(last_seen.timestamp()) + 3600, block_end + step)
     if until <= block_end:
         return 0.0
     running, counted_to = 0.0, block_end
-    fine_first = parse_onionoo_timestamp((fine or {}).get('first'))
-    fine_values = (fine or {}).get('values') or []
-    fine_step = (fine or {}).get('interval')
-    if fine_first is not None and fine_values and isinstance(fine_step, int) and 0 < fine_step < step:
-        fine_factor = fine.get('factor')
-        fine_factor = DEFAULT_UPTIME_FACTOR if fine_factor is None else fine_factor
+    fine = fine if isinstance(fine, dict) else {}
+    fine_first = parse_onionoo_timestamp(fine.get('first'))
+    fine_values = fine.get('values')
+    fine_step = fine.get('interval')
+    fine_factor = fine.get('factor')
+    fine_factor = DEFAULT_UPTIME_FACTOR if fine_factor is None else fine_factor
+    valid_fine_factor = (
+        not isinstance(fine_factor, bool)
+        and isinstance(fine_factor, (int, float))
+    )
+    if valid_fine_factor:
+        try:
+            valid_fine_factor = math.isfinite(fine_factor) and fine_factor >= 0
+        except OverflowError:
+            valid_fine_factor = False
+    if (fine_first is not None and isinstance(fine_values, (list, tuple)) and fine_values
+            and not isinstance(fine_step, bool) and isinstance(fine_step, int)
+            and 0 < fine_step < step and valid_fine_factor):
         slot0 = int(fine_first.timestamp()) - fine_step // 2  # start of fine_values[0]'s slot
         fine_end = min(slot0 + len(fine_values) * fine_step, until)
+        fine_running = 0.0
+        fine_valid = True
         for i in range(max(0, -(-(block_end - slot0) // fine_step)), max(0, (fine_end - slot0) // fine_step)):
             v = fine_values[i]
-            if isinstance(v, (int, float)) and 0 <= v <= 999:
-                running += v * fine_factor * fine_step
-        counted_to = max(block_end, fine_end)
-    if flag is None or flag in ((relay or {}).get('flags') or ()):
+            if not isinstance(v, bool) and isinstance(v, (int, float)) and 0 <= v <= 999:
+                try:
+                    slot_running = v * fine_factor * fine_step
+                except OverflowError:
+                    fine_valid = False
+                    break
+                if not math.isfinite(slot_running) or slot_running > fine_step * (1.0 + 1e-9):
+                    fine_valid = False
+                    break
+                fine_running += slot_running
+        if fine_valid:
+            running += fine_running
+            counted_to = max(block_end, fine_end)
+    flags = relay.get('flags')
+    if flag is None or (isinstance(flags, (list, tuple, set)) and flag in flags):
         running += max(0, until - counted_to)
     return running / step
 
@@ -282,10 +323,12 @@ def block_window(block, period, windows, relay=None, section=None, flag=None):
         block's first slot and interval, or for a block whose slots are not on
         the window's slot grid (not Onionoo data).
     """
-    values = block.get('values') or []
-    window = (windows or {}).get(period) if values else None
+    if not isinstance(block, dict):
+        return None
+    values = block.get('values')
+    window = (windows or {}).get(period) if isinstance(values, (list, tuple)) and values else None
     first = parse_onionoo_timestamp(block.get('first')) if window else None
-    if first is None or block.get('interval') != window[2]:
+    if first is None or isinstance(block.get('interval'), bool) or block.get('interval') != window[2]:
         return None
     start, end, step, null_slots = window
     offset, off_grid = divmod(int(first.timestamp()) - start - step // 2, step)  # window slot of values[0]

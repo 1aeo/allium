@@ -239,6 +239,29 @@ def test_other_url_flags_still_reject_a_root_slash(capsys):
     assert "--onionoo-details-url must use http:// or https:// scheme" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("field", ["base_url", "onionoo_details_url"])
+@pytest.mark.parametrize("url", [
+    "https://metrics.example/path\n",
+    "https://metrics.example/path\r",
+    "https://metrics.example/path ",
+    "https://metrics.example/\x00path",
+])
+def test_validate_url_arguments_rejects_whitespace_and_control_chars(field, url, capsys):
+    module = _load_allium_cli_module()
+    with pytest.raises(SystemExit) as exited:
+        module.validate_url_arguments(argparse.Namespace(**{field: url}))
+    assert exited.value.code == 1
+    assert "must not contain whitespace or control characters" in capsys.readouterr().out
+
+
+def test_validate_url_arguments_rejects_whitespace_in_root_relative_base_url(capsys):
+    module = _load_allium_cli_module()
+    with pytest.raises(SystemExit) as exited:
+        module.validate_url_arguments(argparse.Namespace(base_url="/tor-metrics\n"))
+    assert exited.value.code == 1
+    assert "--base-url must not contain a query string, fragment, whitespace, or control characters" in capsys.readouterr().out
+
+
 def _run_cli(args):
     return subprocess.run(
         [sys.executable, "allium.py"] + args,

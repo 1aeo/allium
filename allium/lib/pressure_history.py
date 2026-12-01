@@ -26,6 +26,7 @@ from datetime import date, datetime, timedelta, timezone
 from statistics import median
 
 from .charts.series import WINDOW
+from .file_io_utils import atomic_file
 
 METRICS = "https://metrics.torproject.org"
 COLLECTOR = "https://collector.torproject.org"
@@ -84,15 +85,8 @@ def _load(kind, cache_dir, default):
 def _save(kind, data, cache_dir):
     path = _path(kind, cache_dir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=".pressure-", dir=os.path.dirname(path))
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, separators=(",", ":"), sort_keys=True)
-        os.replace(temporary, path)
-    except Exception:
-        if os.path.exists(temporary):
-            os.remove(temporary)
-        raise
+    with atomic_file(path, mode="w", encoding="utf-8") as handle:
+        json.dump(data, handle, separators=(",", ":"), sort_keys=True)
 
 
 def load_document(cache_dir=None):
@@ -874,7 +868,7 @@ def _thin_sealed_months(document):
     dated = []
     for day, row in _dated_rows(document):
         pubs = row.get("overload_publishers")
-        if row.get("overload_sealed") and isinstance(pubs, int):
+        if row.get("overload_sealed") and isinstance(pubs, int) and not isinstance(pubs, bool):
             dated.append((day, pubs))
     months = set()
     for index, (day, pubs) in enumerate(dated):

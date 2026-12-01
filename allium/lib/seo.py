@@ -26,20 +26,32 @@ _HREF_RE = re.compile(
 _HTML_SUFFIX_RE = re.compile(r"\.[\t\r\n]*h[\t\r\n]*t[\t\r\n]*m[\t\r\n]*l")
 
 
+def _has_control_or_whitespace(value):
+    """Return True when a URL candidate contains ASCII control characters or whitespace."""
+    return any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+
+
 def public_base_url(base_url):
     """Return a normalized absolute HTTP(S) base URL, or ``None``.
 
     A path prefix is retained so Allium can still be hosted below an origin.
-    Credentials, query strings, and fragments are rejected because they cannot
-    form a stable public site base.
+    Credentials, query strings, fragments, and whitespace/control characters
+    are rejected because they cannot form a stable public site base.
     """
-    parsed = urlsplit(base_url or "")
+    if not isinstance(base_url, str) or not base_url:
+        return None
+    parsed = urlsplit(base_url)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         return None
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+    if _has_control_or_whitespace(base_url):
+        raise ValueError("base_url must not contain whitespace or control characters")
+    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
         raise ValueError(
             "base_url must not contain credentials, a query string, or a fragment"
         )
+    port = parsed.port
+    if not parsed.hostname or port == 0:
+        raise ValueError("base_url must include a valid hostname and port")
     path = parsed.path.rstrip("/")
     return urlunsplit((parsed.scheme.lower(), parsed.netloc, path, "", ""))
 
@@ -98,7 +110,7 @@ def root_relative_base_prefix(base_url):
     normalize into either of those are not prefixes. The CLI already rejects
     them before generation.
     """
-    if not isinstance(base_url, str) or not base_url:
+    if not isinstance(base_url, str) or not base_url or _has_control_or_whitespace(base_url):
         return None
     normalized = _browser_normalized_base_url(base_url)
     # urlsplit("///tor-metrics") collapses to path "/tor-metrics". The CLI

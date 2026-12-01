@@ -15,9 +15,18 @@ from allium.lib.first_seen_correction import correct_first_seen
 from allium.lib.prometheus_metrics import generate_prometheus_metrics
 from allium.lib.statistical_utils import StatisticalUtils
 from allium.lib.contact_sorting import parse_epoch, sort_contact_relays
-from allium.lib.bandwidth_utils import _calculate_peak_performance, calculate_bandwidth_reliability_metrics
-from allium.lib.aroi_validation import calculate_aroi_validation_metrics
+from allium.lib.bandwidth_utils import (
+    _calculate_bandwidth_stability,
+    _calculate_peak_performance,
+    calculate_bandwidth_reliability_metrics,
+    calculate_relay_bandwidth_average,
+    calculate_total_data_from_history,
+    process_all_bandwidth_data_consolidated,
+)
+from allium.lib.aroi_validation import _format_timestamp, calculate_aroi_validation_metrics
+from allium.lib.exit_dns_health import _parse_resolver
 from allium.lib.page_writer import ENV
+from allium.lib.time_utils import format_timestamp, format_timestamp_ago
 from allium.lib.uptime_utils import _compute_uptime_percentage_and_datapoints
 from tests.unit.prometheus_fixtures import make_relay_set, sample_dns_metadata
 
@@ -229,3 +238,66 @@ def test_bandwidth_reliability_default_formatter_keeps_mean_separate_from_deviat
     assert stability['mean_formatted'] == 1000
     assert stability['std_dev_formatted'] == 100
     assert stability['mean_unit'] == stability['std_dev_unit'] == 'bytes/s'
+
+
+def test_bandwidth_utils_malformed_and_overflow_inputs():
+    assert calculate_total_data_from_history(None)['1_month'] == 0
+    assert calculate_total_data_from_history({
+        '1_month': {'factor': 1e308, 'interval': 100, 'values': [1e308, 1]},
+        '6_months': {'factor': True, 'interval': 86400, 'values': [10]},
+    }) == {'1_month': 0, '6_months': 0, '1_year': 0, '5_years': 0}
+
+    assert calculate_relay_bandwidth_average([100] * 35 + [True, float('nan')]) == 100.0
+    assert calculate_relay_bandwidth_average([1e308, 1e308] + [10] * 30) == 0.0
+    assert _calculate_bandwidth_stability(float('inf'), 1.0, None, None) is None
+    assert _calculate_bandwidth_stability(1.0, float('nan'), None, None) is None
+
+    metrics = calculate_bandwidth_reliability_metrics(
+        [{'fingerprint': 'FP'}], None, '6_months', 1000, 100,
+        bandwidth_map={'FP': {'read_history': {'6_months': {
+            'first': '1969-10-03 12:00:00',
+            'last': '1969-12-31 12:00:00',
+            'interval': 86400,
+            'factor': 1.0,
+            'values': [10] * 90,
+        }}}},
+    )
+    assert metrics['bandwidth_stability'] is not None
+    assert metrics['growth_trend'] is not None
+
+    consolidated = process_all_bandwidth_data_consolidated(
+        [{'fingerprint': 'FP', 'flags': None}],
+        {'relays': [{'fingerprint': 'FP', 'read_history': {'6_months': {'factor': 1.0, 'values': ['bad', float('nan')]}}}]},
+    )
+    assert consolidated['relay_bandwidth_data']['FP']['bandwidth_averages']['6_months'] == 0.0
+
+
+def test_statistical_utils_bounds_and_constant_outliers():
+    assert StatisticalUtils.calculate_percentile([10, 20, 30], -5) == 10
+    assert StatisticalUtils.calculate_percentile([10, 20, 30], 150) == 30
+    assert StatisticalUtils.calculate_percentiles([10, 20, 30], [-1, 0, True, 50, 100, 150]) == {
+        '-1th': 10, '0th': 10, 'Trueth': pytest.approx(10.2), '50th': 20, '100th': 30, '150th': 30,
+    }
+    outliers = StatisticalUtils.calculate_outliers([5.0, 5.0, 5.0], {'A': {'value': 10.0}})
+    assert outliers == {'low_outliers': [], 'high_outliers': []}
+
+
+def test_exit_dns_and_time_boundaries():
+    parsed = _parse_resolver({'queries': {'unknown_a': 1e308, 'unknown_b': 1e308, 'cloudflare': 5}})
+    assert parsed['queries'] == {'other': 1e308, 'cloudflare': 5.0}
+    assert build_exit_dns_health_map({'results': 'invalid'}) == {}
+
+    relays = [{'fingerprint': None, 'flags': None}, {'fingerprint': 'EXIT1', 'flags': ['Exit']}]
+    attach_exit_dns_health_to_relays(relays, {})
+    assert relays[0]['exit_dns_health_status'] is None
+    assert relays[1]['exit_dns_health_status'] == 'untested'
+
+    for bad_ts in (True, float('nan'), float('inf'), 10 ** 400):
+        assert format_timestamp(bad_ts) == 'N/A'
+        assert format_timestamp_ago(bad_ts) == 'N/A'
+    assert format_timestamp(10 ** 20) == 'N/A'
+    assert format_timestamp_ago(10 ** 20) == 'in the future'
+
+    assert _format_timestamp(12345) == 'Unknown'
+    assert _format_timestamp('2026-05-01T14:30:00+02:00') == '2026-05-01 12:30 UTC'
+    assert _format_timestamp('9999-12-31T23:30:00-01:00') == '9999-12-31T23:30:00-01:00'

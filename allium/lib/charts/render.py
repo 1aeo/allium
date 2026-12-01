@@ -15,7 +15,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from ..time_utils import SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_WEEK, parse_onionoo_timestamp
-from ..uptime_utils import _block_uptime_percentage_and_datapoints, uptime_windows
+from ..uptime_utils import _block_uptime_measurement, uptime_windows
 from .bands import (
     RATIO_SCALE_HI, RATIO_SCALE_LO, band_legend_labels, bands_for_network, bands_for_role, census_footnote,
     network_census_footnote, ratio_strip_data_hi, role_from_flags,
@@ -375,8 +375,7 @@ class ChartWriter(object):
         self.cache_root = self.cache = cache_dir or os.path.join(CACHE_DIR, "charts")
         self.trusted_cache_root = os.path.abspath(cache_dir or CACHE_DIR)
         if image_format == "png":
-            if cache_dir:
-                os.makedirs(cache_dir, exist_ok=True)  # explicitly chosen cache root may be a symlink
+            os.makedirs(self.trusted_cache_root, exist_ok=True)  # explicitly chosen cache root may be a symlink
             from . import raster  # cairocffi and numpy (zlib-ng if installed)
             self.raster = raster
             if colors != "full":
@@ -431,8 +430,7 @@ class ChartWriter(object):
         if not svg:
             return 0
         output_root = os.path.abspath(self.output_root or self.root or directory)
-        if self.output_root is None:
-            os.makedirs(output_root, exist_ok=True)  # standalone callers choose their own root
+        os.makedirs(output_root, exist_ok=True)  # explicitly selected root may not exist for standalone callers
         with safe_directory(os.path.abspath(directory), root=output_root, create=True):
             pass
         if not self.raster:
@@ -534,14 +532,18 @@ class ChartWriter(object):
         if not self.raster:
             self._drop_versions()
             return
-        with safe_directory(os.path.abspath(self.cache), root=self.trusted_cache_root) as directory_fd:
-            with directory_fd.scandir() as entries:
-                for entry in entries:
-                    try:  # another build sharing the cache may remove or rename files meanwhile
-                        if entry.stat(follow_symlinks=False).st_atime < self.started - 60:
-                            directory_fd.unlink(entry.name)
-                    except FileNotFoundError:
-                        pass
+        try:
+            with safe_directory(os.path.abspath(self.cache), root=self.trusted_cache_root) as directory_fd:
+                with directory_fd.scandir() as entries:
+                    for entry in entries:
+                        try:  # another build sharing the cache may remove or rename files meanwhile
+                            metadata = entry.stat(follow_symlinks=False)
+                            if stat.S_ISREG(metadata.st_mode) and metadata.st_atime < self.started - 60:
+                                directory_fd.unlink(entry.name)
+                        except FileNotFoundError:
+                            pass
+        except FileNotFoundError:
+            pass
 
     def relay(self, relay, directory):
         """Write ``bandwidth-<period>`` and ``uptime-<period>`` charts; return their ``{period: height}`` maps
@@ -587,11 +589,13 @@ class ChartWriter(object):
     def _relay_uptime(self, relay, common, key, period):
         section = uptime_section(self.uptime, relay["fingerprint"])
         block = section.get(key) or {}
-        average, slots = _block_uptime_percentage_and_datapoints(block, key, self.uptime_windows, relay, section)
-        if slots < 2:  # padded slots alone are not a history
+        average, slots, status = _block_uptime_measurement(block, key, self.uptime_windows, relay, section)
+        if status == 'invalid_data' or slots < 2:  # padded slots or corrupt metadata alone are not a history
             return None
         percent = uptime_points(block, key, self.uptime_windows, relay, section)
         ts = sorted(percent)
+        if len(ts) < 2:
+            return None
         return uptime_chart(period, ts, [percent[t] for t in ts], int(block.get("interval") or 0), common["identity"],
                             common["restart"], average)
 
