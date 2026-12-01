@@ -151,7 +151,7 @@ def classify_file(args):
             # separators before normalization can hide their byte differences.
             if _line_ending(b_line) != _line_ending(a_line):
                 return ('content_diff', rel_path)
-            if VOLATILE_RE.sub('', b_line) != VOLATILE_RE.sub('', a_line):
+            if VOLATILE_RE.split(b_line) != VOLATILE_RE.split(a_line):
                 return ('content_diff', rel_path)
 
     return ('timestamp_only', rel_path)
@@ -166,12 +166,16 @@ def get_files(directory):
     def unreadable(error):
         raise error
 
+    real_root = os.path.realpath(directory)
     files = {}
     for root, directories, filenames in os.walk(directory, onerror=unreadable):
         for name in directories:
             path = os.path.join(root, name)
-            if os.path.islink(path):
-                raise OSError(f"cannot inventory nested directory symlink: {path}")
+            rel_dir = os.path.relpath(path, directory)
+            if (os.path.islink(path)
+                    or os.path.normcase(os.path.realpath(path))
+                    != os.path.normcase(os.path.join(real_root, rel_dir))):
+                raise OSError(f"cannot inventory nested directory symlink or junction: {path}")
         for fname in filenames:
             full = os.path.join(root, fname)
             if not stat.S_ISREG(os.lstat(full).st_mode):
