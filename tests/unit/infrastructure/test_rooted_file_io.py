@@ -451,5 +451,7 @@ def test_unrooted_atomic_file_refuses_symlink_and_chmods_via_fd(tmp_path):
 def test_file_io_and_cache_manager_atomic_and_missing_stat(tmp_path):
     manager = io.CacheManager(str(tmp_path))
     assert manager.get_cache_age('missing') is None
+    _symlink(tmp_path / 'loop.json', tmp_path / 'loop.json')
+    assert manager.get_cache_age('loop') is None
     assert manager.write_text_file('sample.txt', 'hello') is True
     assert (tmp_path / 'sample.txt').read_text() == 'hello'

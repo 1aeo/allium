@@ -23,6 +23,12 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Union
 from .error_handlers import handle_file_io_errors, handle_json_errors
 
+_ABSENT_PATH_ERRNOS = tuple(
+    getattr(errno, name)
+    for name in ("ENOENT", "ENOTDIR", "EBADF", "ELOOP")
+    if hasattr(errno, name)
+)
+
 try:
     import fcntl as _fcntl
 except ImportError:  # Windows
@@ -760,8 +766,10 @@ class CacheManager(FileIOManager):
 
         try:
             return time.time() - file_path.stat().st_mtime
-        except FileNotFoundError:
-            return None
+        except OSError as exc:
+            if exc.errno in _ABSENT_PATH_ERRNOS:
+                return None
+            raise
 
 
 class TimestampManager(FileIOManager):

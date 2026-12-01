@@ -1027,13 +1027,12 @@ def test_chart_writer_sweep_handles_missing_cache_and_skips_directories(tmp_path
 
 
 def test_relay_uptime_chart_returns_none_on_invalid_metadata():
+    from allium.lib.charts.series import uptime_section
+
     r = relay("A" * 40)
-    bad_uptime = {r["fingerprint"]: {"1_month": {
-        "first": "2026-09-01 02:00:00",
-        "interval": 14400,
-        "factor": -1.0,
-        "values": [999, 999, 999],
-    }}}
-    charts = writer([r], bad_uptime)
+    charts = writer([r], {}, uptime={r["fingerprint"]: [999] * 40})
     common = {"identity": r["fingerprint"], "restart": None}
+    assert charts._relay_uptime(r, common, "1_month", "1m") is not None
+
+    uptime_section(charts.uptime, r["fingerprint"])["1_month"]["factor"] = -1.0
     assert charts._relay_uptime(r, common, "1_month", "1m") is None

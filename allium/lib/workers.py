@@ -1348,7 +1348,9 @@ def _is_valid_descriptor_file_entry(entry):
             return False
     for map_key in ('cert_published', 'no_cert_published'):
         val = entry.get(map_key, {})
-        if not isinstance(val, dict) or not all(isinstance(fp, str) for fp in val):
+        if not isinstance(val, dict) or not all(
+            isinstance(fp, str) and isinstance(ts, str) for fp, ts in val.items()
+        ):
             return False
     return True
 
@@ -1822,7 +1824,11 @@ def _validate_descriptors_cache(data):
         val = data.get(key)
         if not isinstance(val, list) or not all(isinstance(fp, str) for fp in val):
             return False
-    if not isinstance(data.get('family_cert_groups'), dict):
+    groups = data.get('family_cert_groups')
+    if not isinstance(groups, dict) or not all(
+        isinstance(k, str) and isinstance(fps, list) and all(isinstance(fp, str) for fp in fps)
+        for k, fps in groups.items()
+    ):
         return False
     return True
 

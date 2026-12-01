@@ -389,6 +389,9 @@ def test_malformed_file_cache_entries_are_ignored_and_refetched():
     assert _is_valid_descriptor_file_entry({
         "cert": [], "no_cert": [], "cert_keys": {}, "cert_published": {123: published},
     }) is False
+    assert _is_valid_descriptor_file_entry({
+        "cert": [], "no_cert": [], "cert_keys": {}, "cert_published": {fp: 123},
+    }) is False
     run_bad_entry = _run_with_mocks(
         initial_store={"collector_descriptors_files": {
             filename: {"cert": [123], "no_cert": [], "cert_keys": {fp: [key]}}
@@ -414,4 +417,9 @@ def test_validate_descriptors_cache_rejects_non_string_members():
         "family_cert_fingerprints": [],
         "all_seen_fingerprints": [],
         "family_cert_groups": [],
+    }) is False
+    assert _validate_descriptors_cache({
+        "family_cert_fingerprints": [],
+        "all_seen_fingerprints": [],
+        "family_cert_groups": {"k": [123]},
     }) is False

@@ -1628,7 +1628,7 @@ def _format_timestamp(timestamp_str):
         if dt.tzinfo is not None:
             dt = dt.astimezone(timezone.utc)
         return dt.strftime('%Y-%m-%d %H:%M UTC')
-    except (ValueError, TypeError, AttributeError):
+    except (ValueError, TypeError, AttributeError, OverflowError):
         return timestamp_str
 
 

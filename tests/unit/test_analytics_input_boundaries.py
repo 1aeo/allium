@@ -300,3 +300,4 @@ def test_exit_dns_and_time_boundaries():
 
     assert _format_timestamp(12345) == 'Unknown'
     assert _format_timestamp('2026-05-01T14:30:00+02:00') == '2026-05-01 12:30 UTC'
+    assert _format_timestamp('9999-12-31T23:30:00-01:00') == '9999-12-31T23:30:00-01:00'
