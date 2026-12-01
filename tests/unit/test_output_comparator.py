@@ -367,3 +367,44 @@ def test_read_error_fails_report_and_command(tmp_path, monkeypatch, capsys):
     assert 'UNREADABLE FILES (1)' in report
     assert '  - index.html' in report
     assert 'PASS' not in report
+
+
+@pytest.mark.parametrize('before, after', [
+    ('<td>2026-11-30 12:00:00</td>', '<td></td>'),
+    ('<td></td>', '<td>2026-11-30 12:00:00</td>'),
+    ('<td>2026-11-30 12:00:00</td><td></td>', '<td></td><td>2026-11-30 12:00:00</td>'),
+    ('<p>[VOLATILE]</p>', '<p>2026-11-30 12:00:00</p>'),
+])
+def test_deleted_added_or_shifted_timestamps_are_content_diff(tmp_path, before, after):
+    assert comparator.VOLATILE_RE.groups == 0
+    baseline = tmp_path / 'before.html'
+    candidate = tmp_path / 'after.html'
+    baseline.write_text(before, encoding='utf-8')
+    candidate.write_text(after, encoding='utf-8')
+    assert comparator.classify_file(('index.html', baseline, candidate))[0] == 'content_diff'
+
+
+def test_updated_timestamps_at_same_positions_remain_timestamp_only(tmp_path):
+    baseline = tmp_path / 'before.html'
+    candidate = tmp_path / 'after.html'
+    baseline.write_text('<td>59s ago</td><td>2026-11-30 12:00:00</td>', encoding='utf-8')
+    candidate.write_text('<td>1m 0s ago</td><td>2026-11-30 12:05:00</td>', encoding='utf-8')
+    assert comparator.classify_file(('index.html', baseline, candidate))[0] == 'timestamp_only'
+
+
+def test_nested_directory_junction_cannot_escape_inventory(tmp_path, monkeypatch):
+    root = tmp_path / 'site'
+    assets = root / 'assets'
+    assets.mkdir(parents=True)
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    real_realpath = os.path.realpath
+
+    def fake_realpath(path):
+        if os.fspath(path) == str(assets):
+            return str(outside)
+        return real_realpath(path)
+
+    monkeypatch.setattr(comparator.os.path, 'realpath', fake_realpath)
+    with pytest.raises(OSError, match='directory symlink'):
+        comparator.get_files(root)
