@@ -927,7 +927,10 @@ def _fetch_with_cache_fallback(
                 # The server confirmed this copy is current. Cache age selects
                 # the next run's timeout and retries, so refresh the file mtime.
                 # Leave the timestamp file unchanged: it is the Last-Modified value.
-                os.utime(_cache_manager.get_file_path(f"{api_name}.json"))
+                try:
+                    os.utime(_cache_manager.get_file_path(f"{api_name}.json"))
+                except OSError as exc:
+                    logger.debug("Could not refresh mtime for %s cache: %s", api_name, exc)
                 _mark_ready(api_name)
                 return cached_data
             elif config.allow_exit_on_304:
@@ -1330,6 +1333,26 @@ def _group_family_keys(fp_to_key):
             if family_groups[k]}
 
 
+def _is_valid_descriptor_file_entry(entry):
+    """Validate one per-file entry loaded from the collector descriptors file cache."""
+    if not isinstance(entry, dict):
+        return False
+    cert_keys = entry.get('cert_keys')
+    if not isinstance(cert_keys, dict) or not all(
+        isinstance(fp, str) and isinstance(key, str) for fp, key in cert_keys.items()
+    ):
+        return False
+    for list_key in ('cert', 'no_cert'):
+        val = entry.get(list_key, [])
+        if not isinstance(val, list) or not all(isinstance(fp, str) for fp in val):
+            return False
+    for map_key in ('cert_published', 'no_cert_published'):
+        val = entry.get(map_key, {})
+        if not isinstance(val, dict) or not all(isinstance(fp, str) for fp in val):
+            return False
+    return True
+
+
 def _parse_descriptor_published(value):
     """Parse server descriptor published timestamp."""
     if not value:
@@ -1466,7 +1489,8 @@ def fetch_collector_descriptors(progress_logger=None):
             target_files = all_files[-24:]
         
         # Step 3: Load per-file cache (maps filename → parsed result)
-        file_cache = _load_cache(file_cache_name) or {}
+        raw_file_cache = _load_cache(file_cache_name)
+        file_cache = raw_file_cache if isinstance(raw_file_cache, dict) else {}
         
         # Step 4: Download and parse only NEW files; reuse cached results
         files_downloaded = 0
@@ -1474,9 +1498,10 @@ def fetch_collector_descriptors(progress_logger=None):
         all_seen_fps = set()
         
         for filename in target_files:
-            if filename in file_cache and 'cert_keys' in file_cache[filename]:
+            cached_entry = file_cache.get(filename)
+            if _is_valid_descriptor_file_entry(cached_entry):
                 # Reuse cached parse result for this file
-                file_result = file_cache[filename]
+                file_result = cached_entry
                 all_seen_fps.update(fp.upper() for fp in file_result.get('cert', []))
                 all_seen_fps.update(fp.upper() for fp in file_result.get('no_cert', []))
                 files_from_cache += 1
@@ -1602,8 +1627,8 @@ def fetch_collector_descriptors(progress_logger=None):
         raw_cert_published = {}
         raw_no_cert_published = {}
         for filename in target_files:
-            if filename in file_cache:
-                file_result = file_cache[filename]
+            file_result = file_cache.get(filename)
+            if _is_valid_descriptor_file_entry(file_result):
                 cert_in_file = {fp.upper() for fp in file_result.get('cert', [])}
                 no_cert_in_file = {fp.upper() for fp in file_result.get('no_cert', [])}
                 cert_keys_in_file = {fp.upper(): key for fp, key in file_result.get('cert_keys', {}).items()}
@@ -1793,11 +1818,11 @@ def _validate_descriptors_cache(data):
     """
     if not isinstance(data, dict):
         return False
-    if 'family_cert_fingerprints' not in data:
-        return False
-    if 'all_seen_fingerprints' not in data:
-        return False
-    if 'family_cert_groups' not in data:
+    for key in ('family_cert_fingerprints', 'all_seen_fingerprints'):
+        val = data.get(key)
+        if not isinstance(val, list) or not all(isinstance(fp, str) for fp in val):
+            return False
+    if not isinstance(data.get('family_cert_groups'), dict):
         return False
     return True
 

@@ -993,3 +993,47 @@ def test_gbit_spike_callout_sits_on_the_scaled_write_line():
     leaders = [op for op in svg.ops if op[0] == "line" and op[5] == MUTED and op[6] == 1]
     assert leaders
     assert 0 < leaders[0][2] < svg.height
+
+
+def test_chart_writer_png_creates_missing_cache_dir(tmp_path, monkeypatch):
+    from allium.lib import workers
+    default_root = tmp_path / "missing-cache-root"
+    monkeypatch.setattr(workers, "CACHE_DIR", str(default_root))
+    fake_raster = SimpleNamespace(VERSION=b"test-v1", lookup=lambda *a, **kw: None, png=lambda *args: b"png")
+    monkeypatch.setitem(__import__("sys").modules, "allium.lib.charts.raster", fake_raster)
+    charts = writer([], {}, image_format="png")
+    assert default_root.is_dir()
+    assert charts.trusted_cache_root == os.path.abspath(str(default_root))
+
+
+def test_chart_writer_sweep_handles_missing_cache_and_skips_directories(tmp_path):
+    cache = tmp_path / "cache"
+    charts = writer([], {}, cache_dir=str(cache))
+    charts.raster = SimpleNamespace(png=lambda *args: b"png")
+    charts.sweep()  # missing cache directory must not raise
+
+    cache.mkdir()
+    subdir = cache / "nested"
+    subdir.mkdir()
+    stale = cache / "old.png"
+    stale.write_bytes(b"old")
+    old_time = charts.started - 120
+    os.utime(subdir, (old_time, old_time))
+    os.utime(stale, (old_time, old_time))
+
+    charts.sweep()
+    assert subdir.is_dir()
+    assert not stale.exists()
+
+
+def test_relay_uptime_chart_returns_none_on_invalid_metadata():
+    r = relay("A" * 40)
+    bad_uptime = {r["fingerprint"]: {"1_month": {
+        "first": "2026-09-01 02:00:00",
+        "interval": 14400,
+        "factor": -1.0,
+        "values": [999, 999, 999],
+    }}}
+    charts = writer([r], bad_uptime)
+    common = {"identity": r["fingerprint"], "restart": None}
+    assert charts._relay_uptime(r, common, "1_month", "1m") is None

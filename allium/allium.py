@@ -21,7 +21,7 @@ from lib import optional_deps
 from lib.coordinator import create_relay_set_with_coordinator, relay_count
 from lib.progress_logger import ProgressLogger
 from lib.site_generator import generate_site
-from lib.seo import public_base_url, root_relative_base_prefix
+from lib.seo import _has_control_or_whitespace, public_base_url, root_relative_base_prefix
 
 
 def ensure_output_directory(output_dir):
@@ -169,7 +169,7 @@ def validate_url_arguments(args):
                 and not browser_url.startswith('//')
             ):
                 if root_relative_base_prefix(url) is None:
-                    print("❌ Error: --base-url must not contain a query string or fragment")
+                    print("❌ Error: --base-url must not contain a query string, fragment, whitespace, or control characters")
                     sys.exit(1)
                 continue
         try:
@@ -183,6 +183,10 @@ def validate_url_arguments(args):
         if scheme not in ('http', 'https'):
             print(f"❌ Error: {flag_name} must use http:// or https:// scheme")
             print(f"   Got: {url}")
+            sys.exit(1)
+        if _has_control_or_whitespace(url):
+            print(f"❌ Error: {flag_name} must not contain whitespace or control characters")
+            print(f"   Got: {url!r}")
             sys.exit(1)
         if not parsed.hostname or port == 0:
             print(f"❌ Error: {flag_name} must include a hostname and a valid port")
