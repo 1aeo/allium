@@ -139,9 +139,14 @@ class TestAROIPaginationSystem:
         assert '110 days × 1.05' in rendered_aroi_leaderboards
         assert '120 days × 1.05' in rendered_aroi_leaderboards
         assert '130 days × 1.05' in rendered_aroi_leaderboards
-        assert '>116</span>' in html
-        assert '>126</span>' in html
-        assert '>136</span>' in html
+        # Score must sit in that operator's row, not merely somewhere in the section.
+        for name, score in (('Operator1', '116'), ('Operator2', '126'), ('Operator3', '136')):
+            row = re.search(
+                rf'{name}\s*</strong>(?:(?!</tr>).)*>{score}</span>',
+                html,
+                re.DOTALL,
+            )
+            assert row, f'{name} row missing tenure score {score}'
         assert 'days * ' not in rendered_aroi_leaderboards
 
     def test_template_macro_integration(self, rendered_aroi_leaderboards):
