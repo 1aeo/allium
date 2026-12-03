@@ -43,34 +43,22 @@
 .aroi-category-table thead th:nth-child(7) { width: 10%; }
 .aroi-category-table thead th:nth-child(8) { width: 15%; }
 
-/* Geographic diversity boards (Global Powerhouses / Jurisdiction Globetrotters) */
-.aroi-geographic-table thead th:nth-child(3) { width: 15%; }
-.aroi-geographic-table thead th:nth-child(4) { width: 10%; }
-.aroi-geographic-table thead th:nth-child(5) { width: 8%; }
-.aroi-geographic-table thead th:nth-child(6) { width: 25%; }
-
-/* Frontier Builders (Rare Countries) */
-.aroi-frontier-table thead th:nth-child(3) { width: 10%; }
-.aroi-frontier-table thead th:nth-child(4) { width: 12%; }
-.aroi-frontier-table thead th:nth-child(5) { width: 10%; }
-.aroi-frontier-table thead th:nth-child(6) { width: 23%; }
-
-/* Platform diversity boards (Non-Linux Powerhouses / OS Polyglots).
-   Rank, operator, and the two metric columns stay as wide as their text.
-   Specialization takes the width the window has left. The OS list is the
-   full breakdown; it ellipsizes only when that leftover is too narrow. */
-.aroi-platform-table thead th:nth-child(-n+4),
-.aroi-platform-table tbody td:nth-child(-n+4) {
+/* Text lists on the operator leaderboards (specialization columns, and the
+   country list on Bandwidth Capacity). Other columns stay as wide as their
+   text. The list column takes the width the window has left and ellipsizes
+   only when the list does not fit. */
+.aroi-rankings-table.aroi-flex-list thead th:not(.aroi-breakdown-col),
+.aroi-rankings-table.aroi-flex-list tbody td:not(.aroi-breakdown-cell) {
     width: 1%;
     white-space: nowrap;
 }
-.aroi-platform-table thead th:nth-child(5),
-.aroi-platform-table tbody td.aroi-breakdown-cell {
+.aroi-rankings-table.aroi-flex-list thead th.aroi-breakdown-col,
+.aroi-rankings-table.aroi-flex-list tbody td.aroi-breakdown-cell {
     width: 100%;
     max-width: 0;
     min-width: 12rem;
 }
-.aroi-platform-table .aroi-breakdown-list {
+.aroi-rankings-table.aroi-flex-list .aroi-breakdown-list {
     display: block;
     overflow: hidden;
     text-overflow: ellipsis;

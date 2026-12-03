@@ -200,7 +200,7 @@ class TestPaginationIntegration:
         # Create a mock Relays instance with a single shared-schema entry
         relays = Mock()
         mock_entry = mock_aroi_leaderboard_entry(rank=1, contact_hash='test_hash')
-        mock_entry.countries = ['US', 'DE']
+        mock_entry.countries = ['US', 'DE', 'NL', 'FR', 'GB', 'CA', 'SE']
         mock_entry.platforms = ['Linux']
 
         relays.json = {
@@ -217,7 +217,8 @@ class TestPaginationIntegration:
             'page_ctx': {'path_prefix': './'}
         }
 
-        # Should render without errors
+        # Should render without errors, including every country in the list.
         rendered = template.render(**context)
         assert isinstance(rendered, str)
         assert len(rendered) > 0
+        assert 'US, DE, NL, FR, GB, CA, SE' in rendered

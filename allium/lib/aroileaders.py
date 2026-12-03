@@ -331,46 +331,28 @@ def _calculate_bandwidth_score(operator_relays, bandwidth_data, time_period, ban
     return _calculate_generic_score(operator_relays, bandwidth_data, time_period, 'bandwidth', prebuilt_map=bandwidth_map)
 
 
-def _format_breakdown_details(breakdown_items, max_chars, formatter_func=None):
-    """
-    Reusable helper function to format country/item breakdowns with truncation.
-    
+def _format_breakdown_details(breakdown_items, formatter_func=None):
+    """Format a pre-sorted (item, count) breakdown as one comma-separated list.
+
+    The specialization column grows with the window and CSS ellipsizes the
+    list only when it does not fit, so the cell and the tooltip both carry
+    every entry.
+
     Args:
-        breakdown_items (list): List of (country, count) tuples, pre-sorted
-        max_chars (int): Maximum characters allowed before truncation
-        formatter_func (callable): Custom function to format each (count, country) pair
-        
+        breakdown_items (list): List of (item, count) tuples, pre-sorted
+        formatter_func (callable): Custom function to format each (count, item) pair
+
     Returns:
         tuple: (formatted_details, tooltip_text)
     """
     if not breakdown_items:
         return "", ""
-    
-    # Default formatter if none provided
+
     if formatter_func is None:
         formatter_func = lambda count, country: f"{count} in {country}"
-    
-    details = [formatter_func(count, country) for country, count in breakdown_items]
-    tooltip_text = ", ".join(details)
 
-    # Create short version with truncation
-    short_text = tooltip_text
-    if len(short_text) > max_chars:
-        # Find the last complete entry that fits
-        chars_used = 0
-        for i, detail in enumerate(details):
-            if i > 0:
-                chars_used += 2  # for ", "
-            if chars_used + len(detail) <= max_chars - 3:  # leave 3 chars for "..."
-                chars_used += len(detail)
-            else:
-                details = details[:i]
-                break
-        details_text = ", ".join(details) + "..."
-    else:
-        details_text = short_text
-    
-    return details_text, tooltip_text
+    text = ", ".join(formatter_func(count, country) for country, count in breakdown_items)
+    return text, text
 
 def _calculate_aroi_leaderboards(relays_instance):
     """
@@ -1176,7 +1158,7 @@ def _geographic_extras(category, metrics, bandwidth_formatter):
     countries only — these boards rank non-EU presence, so an EU-heavy operator
     must not earn EU-derived titles here."""
     non_eu_countries = [country for country, _count in metrics['non_eu_country_breakdown']]
-    details, tooltip = _format_breakdown_details(metrics['non_eu_country_breakdown'], 52)
+    details, tooltip = _format_breakdown_details(metrics['non_eu_country_breakdown'])
     return {
         'geographic_achievement': calculate_geographic_achievement(non_eu_countries),
         'geographic_breakdown_details': details,
@@ -1189,7 +1171,7 @@ def _frontier_extras(category, metrics, bandwidth_formatter):
     if not metrics['rare_country_breakdown']:
         return {}
     details, tooltip = _format_breakdown_details(
-        metrics['rare_country_breakdown'], 44,
+        metrics['rare_country_breakdown'],
         lambda count, country: f"{count} relay{'s' if count != 1 else ''} in {country}"
     )
     return {'rare_country_details': details, 'rare_country_tooltip': tooltip}
@@ -1263,20 +1245,13 @@ def _diversity_extras(category, metrics, bandwidth_formatter):
 
 
 def _veteran_extras(category, metrics, bandwidth_formatter):
-    """network_veterans: veteran tenure tooltip with 20-char short version."""
+    """network_veterans: full tenure sentence for the specialization column.
+
+    CSS ellipsizes it when the column is narrower than the sentence."""
     veteran_tooltip = metrics['veteran_details']
     if not veteran_tooltip:
         return {}
-    if len(veteran_tooltip) > 20:
-        # Extract just the days and scaling factor for short display
-        days_part = f"{metrics['veteran_days']} days * {metrics['veteran_relay_scaling_factor']}"
-        if len(days_part) > 17:  # leave room for "..."
-            veteran_details_short = f"{metrics['veteran_days']} days..."
-        else:
-            veteran_details_short = days_part + "..."
-    else:
-        veteran_details_short = veteran_tooltip
-    return {'veteran_details_short': veteran_details_short, 'veteran_tooltip': veteran_tooltip}
+    return {'veteran_details_short': veteran_tooltip, 'veteran_tooltip': veteran_tooltip}
 
 
 def _score_extras(category, metrics, bandwidth_formatter):

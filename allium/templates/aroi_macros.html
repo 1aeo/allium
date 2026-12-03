@@ -229,7 +229,7 @@
         {%- endif -%}">{% if emoji %}{{ emoji }} {% endif %}{{ category_name }}</h3>
         {% if category_data %}
         <div class="table-responsive">
-            <table class="table table-striped table-condensed aroi-rankings-table {% if category_key in ['non_eu_volume', 'non_eu_breadth'] %}aroi-geographic-table{% elif category_key == 'frontier_builders' %}aroi-frontier-table{% elif category_key in ['platform_volume', 'platform_breadth'] %}aroi-platform-table{% else %}aroi-category-table{% endif %}">
+            <table class="table table-striped table-condensed aroi-rankings-table {% if category_key in ['non_eu_volume', 'non_eu_breadth'] %}aroi-geographic-table{% elif category_key == 'frontier_builders' %}aroi-frontier-table{% elif category_key in ['platform_volume', 'platform_breadth'] %}aroi-platform-table{% else %}aroi-category-table{% endif %}{% if category_key in ['platform_volume', 'platform_breadth', 'non_eu_volume', 'non_eu_breadth', 'frontier_builders', 'network_veterans'] %} aroi-flex-list{% endif %}">
                 <thead>
                     <tr>
                         <th title="Position in {{ category_name.lower() }} leaderboard">Rank</th>
@@ -258,7 +258,7 @@
                         {% if category_key == 'most_diverse' %}
                         <th title="Number of unique Autonomous Systems (ASNs) used for network diversity">Unique AS</th>
                         {% elif category_key != 'reliability_masters' and category_key != 'legacy_titans' %}
-                        <th title="Primary operational focus or unique contribution to Tor network">Specialization</th>
+                        <th class="aroi-breakdown-col" title="Primary operational focus or unique contribution to Tor network">Specialization</th>
                         {% endif %}
                     </tr>
                 </thead>
@@ -306,11 +306,11 @@
                         {% if category_key == 'most_diverse' %}
                         <td title="Number of unique Autonomous Systems providing network distribution">{{ entry.unique_as_count }}</td>
                         {% elif category_key != 'reliability_masters' and category_key != 'legacy_titans' %}
-                        <td{% if category_key in ['platform_volume', 'platform_breadth'] %} class="aroi-breakdown-cell" title="{{ entry.platform_breakdown_tooltip if entry.platform_breakdown_tooltip else 'Promoting operating system diversity beyond Linux dominance' }}"{% endif %}>
+                        <td{% if category_key in ['platform_volume', 'platform_breadth', 'non_eu_volume', 'non_eu_breadth', 'frontier_builders', 'network_veterans'] %} class="aroi-breakdown-cell" title="{% if category_key in ['platform_volume', 'platform_breadth'] %}{{ entry.platform_breakdown_tooltip if entry.platform_breakdown_tooltip else 'Promoting operating system diversity beyond Linux dominance' }}{% elif category_key in ['non_eu_volume', 'non_eu_breadth'] %}{{ entry.geographic_breakdown_tooltip }}{% elif category_key == 'frontier_builders' %}{{ entry.rare_country_tooltip }}{% elif category_key == 'network_veterans' %}Network longevity specialization: {{ entry.veteran_tooltip if entry.veteran_tooltip else 'This operator has been contributing to the Tor network for an extended period, demonstrating long-term commitment and operational stability' }}{% endif %}"{% endif %}>
                             {% if category_key in ['platform_volume', 'platform_breadth'] %}<span class="aroi-breakdown-list">{{ entry.platform_breakdown_details if entry.platform_breakdown_details else 'OS diversity' }}</span>
-                            {% elif category_key in ['non_eu_volume', 'non_eu_breadth'] %}<span title="{{ entry.geographic_breakdown_tooltip }}">{{ entry.geographic_breakdown_details if entry.geographic_breakdown_details else 'Global expansion' }}</span>
-                            {% elif category_key == 'frontier_builders' %}<span title="{{ entry.rare_country_tooltip }}">{{ entry.rare_country_details if entry.rare_country_details else 'Frontier presence' }}</span>
-                            {% elif category_key == 'network_veterans' %}<span title="Network longevity specialization: {{ entry.veteran_tooltip if entry.veteran_tooltip else 'This operator has been contributing to the Tor network for an extended period, demonstrating long-term commitment and operational stability' }}">{{ entry.veteran_details_short if entry.veteran_details_short else 'Network longevity' }}</span>
+                            {% elif category_key in ['non_eu_volume', 'non_eu_breadth'] %}<span class="aroi-breakdown-list">{{ entry.geographic_breakdown_details if entry.geographic_breakdown_details else 'Global expansion' }}</span>
+                            {% elif category_key == 'frontier_builders' %}<span class="aroi-breakdown-list">{{ entry.rare_country_details if entry.rare_country_details else 'Frontier presence' }}</span>
+                            {% elif category_key == 'network_veterans' %}<span class="aroi-breakdown-list">{{ entry.veteran_details_short if entry.veteran_details_short else 'Network longevity' }}</span>
                             {% elif category_key == 'ipv4_leaders' %}<span title="{{ entry.ip_address_tooltip }}">{{ entry.ip_address_details if entry.ip_address_details else 'IPv4 infrastructure' }}</span>
                             {% elif category_key == 'ipv6_leaders' %}<span title="{{ entry.ip_address_tooltip }}">{{ entry.ip_address_details if entry.ip_address_details else 'IPv6 infrastructure' }}</span>
                             {% endif %}
@@ -337,14 +337,14 @@
     <th title="Total observed bandwidth capacity contributed to Tor network in {% if use_bits %}bits per second (Mbit/s, Gbit/s, etc.){% else %}bytes per second (MB/s, GB/s, etc.){% endif %}">Bandwidth Capacity</th>
     <th title="Percentage of total Tor network consensus weight controlling routing decisions">Consensus Weight</th>
     <th title="Number of guard, middle, and exit relays providing specialized services">Guard/Middle/Exit Count</th>
-    <th title="Geographic distribution of relay operations across countries">Countries</th>
+    <th class="aroi-breakdown-col" title="Geographic distribution of relay operations across countries">Countries</th>
     <th title="Operating system diversity across relay infrastructure">Platforms</th>
 {% endmacro %}
 
 {# Complete Bandwidth Table Macro - Includes both headers and body to eliminate all duplication #}
 {% macro bandwidth_table_complete(bandwidth_data, use_bits, page_ctx) %}
     <div class="table-responsive">
-        <table class="table table-striped table-condensed aroi-rankings-table aroi-standard-table">
+        <table class="table table-striped table-condensed aroi-rankings-table aroi-standard-table aroi-flex-list">
             <thead>
                 <tr>
                     {{ bandwidth_table_headers(use_bits) }}
@@ -374,13 +374,8 @@
                             🛡️{{ entry.guard_count }} / 🌐{{ entry.middle_count }} / 🚪{{ entry.exit_count }}
                         </span>
                     </td>
-                    <td>
-                        <span title="Countries: {{ entry.countries|join(', ') }}">
-                            {{ entry.country_count }}
-                            {% if entry.countries|length > 0 %}
-                                <small class="text-muted">({{ entry.countries[:6]|join(', ') }}{% if entry.countries|length > 6 %}...{% endif %})</small>
-                            {% endif %}
-                        </span>
+                    <td class="aroi-breakdown-cell" title="Countries: {{ entry.countries|join(', ') }}">
+                        <span class="aroi-breakdown-list">{{ entry.country_count }}{% if entry.countries|length > 0 %} ({{ entry.countries|join(', ') }}){% endif %}</span>
                     </td>
                     <td>
                         <span title="Platforms: {{ entry.platforms|join(', ') }}">
@@ -673,7 +668,7 @@
 {# Generic Ranking Table Paginated - Just the table part for pagination #}
 {% macro generic_ranking_table_paginated(category_key, category_data, page_ctx, use_bits=false) %}
     <div class="table-responsive">
-        <table class="table table-striped table-condensed aroi-rankings-table {% if category_key in ['non_eu_volume', 'non_eu_breadth'] %}aroi-geographic-table{% elif category_key == 'frontier_builders' %}aroi-frontier-table{% elif category_key in ['platform_volume', 'platform_breadth'] %}aroi-platform-table{% else %}aroi-category-table{% endif %}">
+        <table class="table table-striped table-condensed aroi-rankings-table {% if category_key in ['non_eu_volume', 'non_eu_breadth'] %}aroi-geographic-table{% elif category_key == 'frontier_builders' %}aroi-frontier-table{% elif category_key in ['platform_volume', 'platform_breadth'] %}aroi-platform-table{% else %}aroi-category-table{% endif %}{% if category_key in ['platform_volume', 'platform_breadth', 'non_eu_volume', 'non_eu_breadth', 'frontier_builders', 'network_veterans'] %} aroi-flex-list{% endif %}">
             <thead>
                 <tr>
                     <th title="Position in leaderboard">Rank</th>
@@ -705,7 +700,7 @@
                     <th title="{% if category_key == 'network_veterans' %}Platform diversity: number of different operating systems used. Diversified platforms reduce monoculture risks and demonstrate technical sophistication{% elif category_key == 'reliability_masters' %}Platform diversity: number of different operating systems used. Platform diversity for reliable operators indicates varied technical infrastructure{% elif category_key == 'legacy_titans' %}Platform diversity: number of different operating systems used. Platform diversity for long-term operators shows sustained technical variety{% elif category_key == 'bandwidth_masters' %}Platform diversity: number of different operating systems used. Platform diversity for bandwidth served operators indicates varied technical infrastructure{% elif category_key == 'bandwidth_legends' %}Platform diversity: number of different operating systems used. Platform diversity for long-term bandwidth served operators shows sustained technical variety{% else %}Number of different operating systems used{% endif %}">Platforms</th>
                     {% endif %}
                     {% if category_key not in ('reliability_masters', 'legacy_titans', 'bandwidth_masters', 'bandwidth_legends', 'total_data_champions') %}
-                    <th title="Primary operational focus or unique contribution to Tor network">Specialization</th>
+                    <th class="aroi-breakdown-col" title="Primary operational focus or unique contribution to Tor network">Specialization</th>
                     {% endif %}
                 </tr>
             </thead>
@@ -758,11 +753,11 @@
                     <td title="Operating system diversity across relay infrastructure">{{ entry.platform_count }}</td>
                     {% endif %}
                     {% if category_key not in ('reliability_masters', 'legacy_titans', 'bandwidth_masters', 'bandwidth_legends', 'total_data_champions') %}
-                    <td{% if category_key in ['platform_volume', 'platform_breadth'] %} class="aroi-breakdown-cell" title="{{ entry.platform_breakdown_tooltip if entry.platform_breakdown_tooltip else 'Promoting operating system diversity beyond Linux dominance' }}"{% endif %}>
+                    <td{% if category_key in ['platform_volume', 'platform_breadth', 'non_eu_volume', 'non_eu_breadth', 'frontier_builders', 'network_veterans'] %} class="aroi-breakdown-cell" title="{% if category_key in ['platform_volume', 'platform_breadth'] %}{{ entry.platform_breakdown_tooltip if entry.platform_breakdown_tooltip else 'Promoting operating system diversity beyond Linux dominance' }}{% elif category_key in ['non_eu_volume', 'non_eu_breadth'] %}{{ entry.geographic_breakdown_tooltip }}{% elif category_key == 'frontier_builders' %}{{ entry.rare_country_tooltip }}{% elif category_key == 'network_veterans' %}Network longevity specialization: {{ entry.veteran_tooltip if entry.veteran_tooltip else 'This operator has been contributing to the Tor network for an extended period, demonstrating long-term commitment and operational stability' }}{% endif %}"{% endif %}>
                         {% if category_key in ['platform_volume', 'platform_breadth'] %}<span class="aroi-breakdown-list">{{ entry.platform_breakdown_details if entry.platform_breakdown_details else 'OS diversity' }}</span>
-                        {% elif category_key in ['non_eu_volume', 'non_eu_breadth'] %}<span title="{{ entry.geographic_breakdown_tooltip }}">{{ entry.geographic_breakdown_details if entry.geographic_breakdown_details else 'Global expansion' }}</span>
-                        {% elif category_key == 'frontier_builders' %}<span title="{{ entry.rare_country_tooltip }}">{{ entry.rare_country_details if entry.rare_country_details else 'Frontier presence' }}</span>
-                        {% elif category_key == 'network_veterans' %}<span title="Network longevity specialization: {{ entry.veteran_tooltip if entry.veteran_tooltip else 'This operator has been contributing to the Tor network for an extended period, demonstrating long-term commitment and operational stability' }}">{{ entry.veteran_details_short if entry.veteran_details_short else 'Network longevity' }}</span>
+                        {% elif category_key in ['non_eu_volume', 'non_eu_breadth'] %}<span class="aroi-breakdown-list">{{ entry.geographic_breakdown_details if entry.geographic_breakdown_details else 'Global expansion' }}</span>
+                        {% elif category_key == 'frontier_builders' %}<span class="aroi-breakdown-list">{{ entry.rare_country_details if entry.rare_country_details else 'Frontier presence' }}</span>
+                        {% elif category_key == 'network_veterans' %}<span class="aroi-breakdown-list">{{ entry.veteran_details_short if entry.veteran_details_short else 'Network longevity' }}</span>
                         {% endif %}
                     </td>
                     {% endif %}
