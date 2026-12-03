@@ -116,7 +116,7 @@ class TestAROIPaginationSystem:
     def test_network_veterans_column_is_tenure_days(self, rendered_aroi_leaderboards):
         """Network Veterans names the ranking column by the metric and its unit.
 
-        The value is calendar days since the earliest relay was first seen,
+        The value is elapsed days since the earliest relay was first seen,
         times a 1.0×–1.3× fleet-size scale.
         """
         section = re.search(
@@ -134,8 +134,10 @@ class TestAROIPaginationSystem:
         assert 'veteran_days × veteran_relay_scaling_factor' in html
         assert '1.0× (under 10 relays) to 1.3× (300+ relays)' in html
 
-        # Podium performance cell shows days times the fleet-size scale.
-        assert 'days × 1.0' in rendered_aroi_leaderboards
+        # Podium fleets have 11–13 relays, so the rendered factor is 1.05.
+        assert '110 days × 1.05' in rendered_aroi_leaderboards
+        assert '120 days × 1.05' in rendered_aroi_leaderboards
+        assert '130 days × 1.05' in rendered_aroi_leaderboards
         assert 'days * ' not in rendered_aroi_leaderboards
 
     def test_template_macro_integration(self, rendered_aroi_leaderboards):
