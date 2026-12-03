@@ -43,22 +43,84 @@
 .aroi-category-table thead th:nth-child(7) { width: 10%; }
 .aroi-category-table thead th:nth-child(8) { width: 15%; }
 
-/* Geographic diversity boards (Global Powerhouses / Jurisdiction Globetrotters) */
-.aroi-geographic-table thead th:nth-child(3) { width: 15%; }
-.aroi-geographic-table thead th:nth-child(4) { width: 10%; }
-.aroi-geographic-table thead th:nth-child(5) { width: 8%; }
-.aroi-geographic-table thead th:nth-child(6) { width: 25%; }
+/* Text lists (specialization columns, and Bandwidth Capacity's country list).
+   Fixed layout keeps every one of these tables inside the window: a long
+   list ellipsizes, and the wrapper never grows a horizontal scrollbar.
+   Percentages sum to 100, with the list column the widest share. */
+.aroi-no-hscroll { overflow-x: hidden; }
+.aroi-rankings-table.aroi-flex-list {
+    table-layout: fixed;
+    width: 100%;
+}
+/* Only the list text ellipsizes. Other cells wrap, and badges and
+   nowrap figures wrap too, so they cannot paint over the next column.
+   The cell itself stays overflow:visible so the CSS tooltip drawn above
+   a [title] element is not clipped. */
+.aroi-rankings-table.aroi-flex-list th,
+.aroi-rankings-table.aroi-flex-list td {
+    overflow: visible;
+    white-space: normal;
+    overflow-wrap: break-word;
+}
+.aroi-rankings-table.aroi-flex-list .text-nowrap,
+.aroi-rankings-table.aroi-flex-list .badge {
+    white-space: normal;
+    max-width: 100%;
+}
+.aroi-rankings-table.aroi-flex-list th.aroi-breakdown-col,
+.aroi-rankings-table.aroi-flex-list td.aroi-breakdown-cell {
+    white-space: nowrap;
+    overflow-wrap: normal;
+}
+.aroi-rankings-table.aroi-flex-list .aroi-breakdown-list {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 
-/* Frontier Builders (Rare Countries) */
-.aroi-frontier-table thead th:nth-child(3) { width: 10%; }
-.aroi-frontier-table thead th:nth-child(4) { width: 12%; }
-.aroi-frontier-table thead th:nth-child(5) { width: 10%; }
-.aroi-frontier-table thead th:nth-child(6) { width: 23%; }
+/* OS Polyglots / Non-Linux Powerhouses: 5 columns, list is last. */
+.aroi-platform-table.aroi-flex-list thead th:nth-child(1) { width: 5%; }
+.aroi-platform-table.aroi-flex-list thead th:nth-child(2) { width: 22%; }
+.aroi-platform-table.aroi-flex-list thead th:nth-child(3) { width: 16%; }
+.aroi-platform-table.aroi-flex-list thead th:nth-child(4) { width: 12%; }
+.aroi-platform-table.aroi-flex-list thead th:nth-child(5) { width: 45%; }
 
-/* Platform diversity boards (Non-Linux Powerhouses / OS Polyglots) */
-.aroi-platform-table thead th:nth-child(3) { width: 10%; }
-.aroi-platform-table thead th:nth-child(4) { width: 8%; }
-.aroi-platform-table thead th:nth-child(5) { width: 22%; }
+/* Global Powerhouses / Jurisdiction Globetrotters / Frontier Builders:
+   6 columns, list is last. */
+.aroi-geographic-table.aroi-flex-list thead th:nth-child(1),
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(1) { width: 5%; }
+.aroi-geographic-table.aroi-flex-list thead th:nth-child(2),
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(2) { width: 20%; }
+.aroi-geographic-table.aroi-flex-list thead th:nth-child(3),
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(3) { width: 14%; }
+.aroi-geographic-table.aroi-flex-list thead th:nth-child(4),
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(4) { width: 12%; }
+.aroi-geographic-table.aroi-flex-list thead th:nth-child(5),
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(5) { width: 9%; }
+.aroi-geographic-table.aroi-flex-list thead th:nth-child(6),
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(6) { width: 40%; }
+
+/* Network Veterans: 8 columns, list is last. */
+.aroi-category-table.aroi-flex-list thead th:nth-child(1) { width: 5%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(2) { width: 18%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(3) { width: 8%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(4) { width: 10%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(5) { width: 12%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(6) { width: 8%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(7) { width: 8%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(8) { width: 31%; }
+
+/* Bandwidth Capacity: 8 columns, the country list is column 7. */
+.aroi-standard-table.aroi-flex-list thead th:nth-child(1) { width: 5%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(2) { width: 15%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(3) { width: 10%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(4) { width: 12%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(5) { width: 11%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(6) { width: 13%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(7) { width: 24%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(8) { width: 10%; }
 
 /* AROI Validation Champions — 10 columns.
    Columns 1–2 (5% + 25%) come from .aroi-rankings-table.

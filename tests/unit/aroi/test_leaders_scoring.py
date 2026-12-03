@@ -395,6 +395,70 @@ class TestDistinctDiversityMetrics:
         pb = formatted2['leaderboards']['platform_breadth'][0]['platform_breadth_summary']
         assert pb == '2 (1 non-Linux relay)'
 
+    def test_platform_breakdown_keeps_the_full_os_list(self):
+        """Specialization shows every OS, not a 32-character cut.
+
+        The column grows with the window and CSS ellipsizes whatever still
+        does not fit, so a wide page can show the whole list.
+        """
+        from allium.lib.aroileaders import _platform_extras
+
+        relays = [{'platform': name} for name in (
+            'NetBSD', 'DragonFly BSD', 'FreeBSD', 'OpenBSD', 'Linux',
+            'Windows 10', 'SunOS 5.11',
+        )]
+        breadth = _platform_extras('platform_breadth', {'relays': relays}, None)
+        assert breadth['platform_breakdown_details'] == (
+            'DragonFly: 1, FreeBSD: 1, Linux: 1, NetBSD: 1, OpenBSD: 1, SunOS: 1, Win: 1'
+        )
+        assert breadth['platform_breakdown_tooltip'] == (
+            'Platform Distribution: 1 DragonFly relays, 1 FreeBSD relays, 1 Linux relays, '
+            '1 NetBSD relays, 1 OpenBSD relays, 1 SunOS relays, 1 Win relays'
+        )
+
+        # Non-Linux Powerhouses omit Linux from the same list.
+        volume = _platform_extras('platform_volume', {'relays': relays}, None)
+        assert volume['platform_breakdown_details'] == (
+            'DragonFly: 1, FreeBSD: 1, NetBSD: 1, OpenBSD: 1, SunOS: 1, Win: 1'
+        )
+        assert 'Linux' not in volume['platform_breakdown_details']
+
+    def test_geographic_and_frontier_lists_keep_every_country(self):
+        """Country specialization lists are not cut at a fixed character count."""
+        from allium.lib.aroileaders import _frontier_extras, _geographic_extras
+
+        countries = [
+            ('US', 1215), ('NO', 8), ('GB', 40), ('CA', 4), ('CH', 6),
+            ('HK', 3), ('ZA', 3), ('AU', 2), ('BR', 2), ('JP', 2),
+            ('SG', 1), ('IN', 1),
+        ]
+        geo = _geographic_extras('non_eu_volume', {'non_eu_country_breakdown': countries}, None)
+        assert geo['geographic_breakdown_details'] == (
+            '1215 in US, 8 in NO, 40 in GB, 4 in CA, 6 in CH, 3 in HK, '
+            '3 in ZA, 2 in AU, 2 in BR, 2 in JP, 1 in SG, 1 in IN'
+        )
+        assert geo['geographic_breakdown_tooltip'] == geo['geographic_breakdown_details']
+        assert '...' not in geo['geographic_breakdown_details']
+
+        frontier = _frontier_extras('frontier_builders', {'rare_country_breakdown': countries[:4]}, None)
+        assert frontier['rare_country_details'] == (
+            '1215 relays in US, 8 relays in NO, 40 relays in GB, 4 relays in CA'
+        )
+        assert frontier['rare_country_tooltip'] == frontier['rare_country_details']
+
+    def test_veteran_specialization_keeps_the_full_sentence(self):
+        """Network Veterans shows the full tenure sentence, not a 20-character cut."""
+        from allium.lib.aroileaders import _veteran_extras
+
+        sentence = 'Online and serving traffic since first day: 4000 days * 1.3 (320 relays)'
+        extras = _veteran_extras('network_veterans', {
+            'veteran_details': sentence,
+            'veteran_days': 4000,
+            'veteran_relay_scaling_factor': 1.3,
+        }, None)
+        assert extras['veteran_details_short'] == sentence
+        assert extras['veteran_tooltip'] == sentence
+
 
 class TestV3TierLeaderboardPropagation:
     """B4.test (re-opened): verify aroileaders.py uses the same tier

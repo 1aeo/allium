@@ -159,6 +159,10 @@ class TestAROIPaginationSystem:
         assert '<th title=' in rendered_aroi_leaderboards
         assert 'Operator (AROI)' in rendered_aroi_leaderboards
 
+        # Platform specialization lists use the flexible column hook.
+        assert 'aroi-breakdown-cell' in rendered_aroi_leaderboards
+        assert 'aroi-breakdown-list' in rendered_aroi_leaderboards
+
     def test_os_count_column_uses_oses_label(self, rendered_aroi_leaderboards):
         """The OS-count column is labeled OSes, matching Distinct OSes.
 
@@ -254,7 +258,7 @@ class TestPaginationIntegration:
         # Create a mock Relays instance with a single shared-schema entry
         relays = Mock()
         mock_entry = mock_aroi_leaderboard_entry(rank=1, contact_hash='test_hash')
-        mock_entry.countries = ['US', 'DE']
+        mock_entry.countries = ['US', 'DE', 'NL', 'FR', 'GB', 'CA', 'SE']
         mock_entry.platforms = ['Linux']
 
         relays.json = {
@@ -271,7 +275,14 @@ class TestPaginationIntegration:
             'page_ctx': {'path_prefix': './'}
         }
 
-        # Should render without errors
+        # Should render without errors. The visible country list and its
+        # tooltip both carry every country; the tooltip alone must not
+        # satisfy the cell assertion.
         rendered = template.render(**context)
         assert isinstance(rendered, str)
         assert len(rendered) > 0
+        country_list = 'US, DE, NL, FR, GB, CA, SE'
+        visible = re.findall(r'class="aroi-breakdown-list">(.*?)</span>', rendered)
+        assert any(country_list in text for text in visible)
+        titles = re.findall(r'class="aroi-breakdown-cell" title="([^"]*)"', rendered)
+        assert 'Countries: ' + country_list in titles
