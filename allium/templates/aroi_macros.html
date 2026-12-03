@@ -253,7 +253,7 @@
                         <th title="{% if category_key == 'network_veterans' %}Geographic distribution: number of countries with relay operations. Geographic diversity demonstrates network resilience and reduces single-point-of-failure risks{% elif category_key == 'reliability_masters' %}Geographic distribution: number of countries with relay operations. Geographic diversity for reliability indicates distributed operational infrastructure{% elif category_key == 'legacy_titans' %}Geographic distribution: number of countries with relay operations. Geographic diversity for long-term operators shows sustained international presence{% else %}Number of countries with relay operations{% endif %}">Countries</th>
                         {% endif %}
                         {% if category_key not in ['frontier_builders', 'non_eu_volume', 'non_eu_breadth', 'platform_volume', 'platform_breadth'] %}
-                        <th title="{% if category_key == 'network_veterans' %}Platform diversity: number of different operating systems used. Diversified platforms reduce monoculture risks and demonstrate technical sophistication{% elif category_key == 'reliability_masters' %}Platform diversity: number of different operating systems used. Platform diversity for reliable operators indicates varied technical infrastructure{% elif category_key == 'legacy_titans' %}Platform diversity: number of different operating systems used. Platform diversity for long-term operators shows sustained technical variety{% else %}Number of different operating systems used{% endif %}">Platforms</th>
+                        <th title="{% if category_key == 'network_veterans' %}OS diversity: number of different operating systems used. A mix of OSes reduces monoculture risks and demonstrates technical sophistication{% elif category_key == 'reliability_masters' %}OS diversity: number of different operating systems used. OS diversity for reliable operators indicates varied technical infrastructure{% elif category_key == 'legacy_titans' %}OS diversity: number of different operating systems used. OS diversity for long-term operators shows sustained technical variety{% else %}Number of different operating systems used{% endif %}">OSes</th>
                         {% endif %}
                         {% if category_key == 'most_diverse' %}
                         <th title="Number of unique Autonomous Systems (ASNs) used for network diversity">Unique AS</th>
@@ -301,7 +301,7 @@
                         <td title="Geographic distribution of relay operations">{{ entry.country_count }}</td>
                         {% endif %}
                         {% if category_key not in ['frontier_builders', 'non_eu_volume', 'non_eu_breadth', 'platform_volume', 'platform_breadth'] %}
-                        <td title="Operating system diversity across relay infrastructure">{{ entry.platform_count }}</td>
+                        <td title="Number of distinct operating systems (OSes) across this operator's relays">{{ entry.platform_count }}</td>
                         {% endif %}
                         {% if category_key == 'most_diverse' %}
                         <td title="Number of unique Autonomous Systems providing network distribution">{{ entry.unique_as_count }}</td>
@@ -338,7 +338,7 @@
     <th title="Percentage of total Tor network consensus weight controlling routing decisions">Consensus Weight</th>
     <th title="Number of guard, middle, and exit relays providing specialized services">Guard/Middle/Exit Count</th>
     <th title="Geographic distribution of relay operations across countries">Countries</th>
-    <th title="Operating system diversity across relay infrastructure">Platforms</th>
+    <th title="Number of distinct operating systems (OSes) across this operator's relays">OSes</th>
 {% endmacro %}
 
 {# Complete Bandwidth Table Macro - Includes both headers and body to eliminate all duplication #}
@@ -383,7 +383,7 @@
                         </span>
                     </td>
                     <td>
-                        <span title="Platforms: {{ entry.platforms|join(', ') }}">
+                        <span title="OSes: {{ entry.platforms|join(', ') }}">
                             {{ entry.platform_count }}
                             {% if entry.non_linux_count > 0 %}
                                 <small class="text-success" title="Relays promoting OS diversity beyond Linux dominance">({{ entry.non_linux_count }} non-Linux)</small>
@@ -702,7 +702,7 @@
                     <th title="{% if category_key == 'network_veterans' %}Geographic distribution: number of countries with relay operations. Geographic diversity demonstrates network resilience and reduces single-point-of-failure risks{% elif category_key == 'reliability_masters' %}Geographic distribution: number of countries with relay operations. Geographic diversity for reliability indicates distributed operational infrastructure{% elif category_key == 'legacy_titans' %}Geographic distribution: number of countries with relay operations. Geographic diversity for long-term operators shows sustained international presence{% elif category_key == 'bandwidth_masters' %}Geographic distribution: number of countries with relay operations. Geographic diversity for bandwidth served operators indicates distributed service infrastructure{% elif category_key == 'bandwidth_legends' %}Geographic distribution: number of countries with relay operations. Geographic diversity for long-term bandwidth served operators shows sustained international presence{% else %}Number of countries with relay operations{% endif %}">Countries</th>
                     {% endif %}
                     {% if category_key not in ['frontier_builders', 'non_eu_volume', 'non_eu_breadth', 'platform_volume', 'platform_breadth'] %}
-                    <th title="{% if category_key == 'network_veterans' %}Platform diversity: number of different operating systems used. Diversified platforms reduce monoculture risks and demonstrate technical sophistication{% elif category_key == 'reliability_masters' %}Platform diversity: number of different operating systems used. Platform diversity for reliable operators indicates varied technical infrastructure{% elif category_key == 'legacy_titans' %}Platform diversity: number of different operating systems used. Platform diversity for long-term operators shows sustained technical variety{% elif category_key == 'bandwidth_masters' %}Platform diversity: number of different operating systems used. Platform diversity for bandwidth served operators indicates varied technical infrastructure{% elif category_key == 'bandwidth_legends' %}Platform diversity: number of different operating systems used. Platform diversity for long-term bandwidth served operators shows sustained technical variety{% else %}Number of different operating systems used{% endif %}">Platforms</th>
+                    <th title="{% if category_key == 'network_veterans' %}OS diversity: number of different operating systems used. A mix of OSes reduces monoculture risks and demonstrates technical sophistication{% elif category_key == 'reliability_masters' %}OS diversity: number of different operating systems used. OS diversity for reliable operators indicates varied technical infrastructure{% elif category_key == 'legacy_titans' %}OS diversity: number of different operating systems used. OS diversity for long-term operators shows sustained technical variety{% elif category_key == 'bandwidth_masters' %}OS diversity: number of different operating systems used. OS diversity for bandwidth served operators indicates varied technical infrastructure{% elif category_key == 'bandwidth_legends' %}OS diversity: number of different operating systems used. OS diversity for long-term bandwidth served operators shows sustained technical variety{% else %}Number of different operating systems used{% endif %}">OSes</th>
                     {% endif %}
                     {% if category_key not in ('reliability_masters', 'legacy_titans', 'bandwidth_masters', 'bandwidth_legends', 'total_data_champions') %}
                     <th title="Primary operational focus or unique contribution to Tor network">Specialization</th>
@@ -755,7 +755,7 @@
                     <td title="Geographic distribution of relay operations">{{ entry.country_count }}</td>
                     {% endif %}
                     {% if category_key not in ['frontier_builders', 'non_eu_volume', 'non_eu_breadth', 'platform_volume', 'platform_breadth'] %}
-                    <td title="Operating system diversity across relay infrastructure">{{ entry.platform_count }}</td>
+                    <td title="Number of distinct operating systems (OSes) across this operator's relays">{{ entry.platform_count }}</td>
                     {% endif %}
                     {% if category_key not in ('reliability_masters', 'legacy_titans', 'bandwidth_masters', 'bandwidth_legends', 'total_data_champions') %}
                     <td>
