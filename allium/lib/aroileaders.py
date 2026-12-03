@@ -1219,13 +1219,15 @@ def _platform_extras(category, metrics, bandwidth_formatter):
     sorted_platform_breakdown = sorted(platform_breakdown.items(),
                                        key=lambda x: (-x[1], x[0]))
 
-    # Create short format (max 32 chars): "Win: 5, Mac: 3, FreeBSD: 2"
+    # Full "OS: count" list, e.g. "Win: 5, Mac: 3, FreeBSD: 2". The
+    # specialization column grows with the window; CSS ellipsizes this
+    # string only when the leftover width is narrower than the list.
     platform_breakdown_full = ", ".join(f"{platform}: {count}" for platform, count in sorted_platform_breakdown)
 
-    # Create full tooltip with platform details only (countries not relevant for platform diversity)
+    # Tooltip spells out the same distribution (countries are not relevant here).
     platform_tooltip_text = ", ".join(f"{count} {platform} relays" for platform, count in sorted_platform_breakdown)
     return {
-        'platform_breakdown_details': _truncate_with_ellipsis(platform_breakdown_full, 32),
+        'platform_breakdown_details': platform_breakdown_full,
         'platform_breakdown_tooltip': f"Platform Distribution: {platform_tooltip_text}",
     }
 

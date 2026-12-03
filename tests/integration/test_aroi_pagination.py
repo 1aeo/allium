@@ -123,6 +123,10 @@ class TestAROIPaginationSystem:
         assert '<th title=' in rendered_aroi_leaderboards
         assert 'Operator (AROI)' in rendered_aroi_leaderboards
 
+        # Platform specialization lists use the flexible column hook.
+        assert 'aroi-breakdown-cell' in rendered_aroi_leaderboards
+        assert 'aroi-breakdown-list' in rendered_aroi_leaderboards
+
     def test_skeleton_css_integration(self):
         """Pagination CSS is defined in AROI page CSS.
 

@@ -395,6 +395,34 @@ class TestDistinctDiversityMetrics:
         pb = formatted2['leaderboards']['platform_breadth'][0]['platform_breadth_summary']
         assert pb == '2 (1 non-Linux relay)'
 
+    def test_platform_breakdown_keeps_the_full_os_list(self):
+        """Specialization shows every OS, not a 32-character cut.
+
+        The column grows with the window and CSS ellipsizes whatever still
+        does not fit, so a wide page can show the whole list.
+        """
+        from allium.lib.aroileaders import _platform_extras
+
+        relays = [{'platform': name} for name in (
+            'NetBSD', 'DragonFly BSD', 'FreeBSD', 'OpenBSD', 'Linux',
+            'Windows 10', 'SunOS 5.11',
+        )]
+        breadth = _platform_extras('platform_breadth', {'relays': relays}, None)
+        assert breadth['platform_breakdown_details'] == (
+            'DragonFly: 1, FreeBSD: 1, Linux: 1, NetBSD: 1, OpenBSD: 1, SunOS: 1, Win: 1'
+        )
+        assert breadth['platform_breakdown_tooltip'] == (
+            'Platform Distribution: 1 DragonFly relays, 1 FreeBSD relays, 1 Linux relays, '
+            '1 NetBSD relays, 1 OpenBSD relays, 1 SunOS relays, 1 Win relays'
+        )
+
+        # Non-Linux Powerhouses omit Linux from the same list.
+        volume = _platform_extras('platform_volume', {'relays': relays}, None)
+        assert volume['platform_breakdown_details'] == (
+            'DragonFly: 1, FreeBSD: 1, NetBSD: 1, OpenBSD: 1, SunOS: 1, Win: 1'
+        )
+        assert 'Linux' not in volume['platform_breakdown_details']
+
 
 class TestV3TierLeaderboardPropagation:
     """B4.test (re-opened): verify aroileaders.py uses the same tier

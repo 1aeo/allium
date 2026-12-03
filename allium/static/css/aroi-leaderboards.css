@@ -55,10 +55,27 @@
 .aroi-frontier-table thead th:nth-child(5) { width: 10%; }
 .aroi-frontier-table thead th:nth-child(6) { width: 23%; }
 
-/* Platform diversity boards (Non-Linux Powerhouses / OS Polyglots) */
-.aroi-platform-table thead th:nth-child(3) { width: 10%; }
-.aroi-platform-table thead th:nth-child(4) { width: 8%; }
-.aroi-platform-table thead th:nth-child(5) { width: 22%; }
+/* Platform diversity boards (Non-Linux Powerhouses / OS Polyglots).
+   Rank, operator, and the two metric columns stay as wide as their text.
+   Specialization takes the width the window has left. The OS list is the
+   full breakdown; it ellipsizes only when that leftover is too narrow. */
+.aroi-platform-table thead th:nth-child(-n+4),
+.aroi-platform-table tbody td:nth-child(-n+4) {
+    width: 1%;
+    white-space: nowrap;
+}
+.aroi-platform-table thead th:nth-child(5),
+.aroi-platform-table tbody td.aroi-breakdown-cell {
+    width: 100%;
+    max-width: 0;
+    min-width: 12rem;
+}
+.aroi-platform-table .aroi-breakdown-list {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
 
 /* AROI Validation Champions — 10 columns.
    Columns 1–2 (5% + 25%) come from .aroi-rankings-table.
