@@ -217,8 +217,14 @@ class TestPaginationIntegration:
             'page_ctx': {'path_prefix': './'}
         }
 
-        # Should render without errors, including every country in the list.
+        # Should render without errors. The visible country list and its
+        # tooltip both carry every country; the tooltip alone must not
+        # satisfy the cell assertion.
         rendered = template.render(**context)
         assert isinstance(rendered, str)
         assert len(rendered) > 0
-        assert 'US, DE, NL, FR, GB, CA, SE' in rendered
+        country_list = 'US, DE, NL, FR, GB, CA, SE'
+        visible = re.findall(r'class="aroi-breakdown-list">(.*?)</span>', rendered)
+        assert any(country_list in text for text in visible)
+        titles = re.findall(r'class="aroi-breakdown-cell" title="([^"]*)"', rendered)
+        assert 'Countries: ' + country_list in titles
