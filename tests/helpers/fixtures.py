@@ -245,7 +245,18 @@ class TestDataFactory:
         entry.rare_country_count = 1 + (rank // 10)
         entry.relays_in_rare_countries = 1 + (rank // 8)
         entry.veteran_days = 100 + (rank * 10)
-        entry.veteran_score = (100 + (rank * 10)) * (10 + rank)
+        # Same relay-count tiers as aroileaders veteran_relay_scaling_factor.
+        # Mock fleets are 11+ relays, so the podium factor is 1.05, not 1.0.
+        if entry.total_relays >= 20:
+            entry.veteran_relay_scaling_factor = 1.1
+        elif entry.total_relays >= 10:
+            entry.veteran_relay_scaling_factor = 1.05
+        else:
+            entry.veteran_relay_scaling_factor = 1.0
+        # Whole days, matching aroileaders' "{:.0f}" display of days × scale.
+        entry.veteran_score = (
+            f"{entry.veteran_days * entry.veteran_relay_scaling_factor:.0f}"
+        )
         entry.reliability_score = f'{90.0 + rank:.1f}%'
         entry.reliability_average = f'{90.0 + rank:.1f}%'
         entry.unique_ipv4_count = 10 + rank

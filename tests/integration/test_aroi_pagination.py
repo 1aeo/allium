@@ -113,6 +113,42 @@ class TestAROIPaginationSystem:
         assert re.search(r'Ranks \d+-\d+', rendered_aroi_leaderboards), \
             "Expected at least some pagination rank headers"
 
+    def test_network_veterans_column_is_tenure_days(self, rendered_aroi_leaderboards):
+        """Network Veterans names the ranking column by the metric and its unit.
+
+        The value is elapsed days since the earliest relay was first seen,
+        times a 1.0×–1.3× fleet-size scale.
+        """
+        section = re.search(
+            r'<section id="network_veterans".*?</section>',
+            rendered_aroi_leaderboards,
+            re.DOTALL,
+        )
+        assert section is not None, 'network_veterans section missing'
+        html = section.group()
+        # Three paginated copies of the rankings table.
+        assert html.count('>Tenure (days)</th>') == 3
+        assert 'Key Metric' not in html
+        assert '× total relay count' not in html
+        assert 'days_since_first_relay' not in html
+        assert 'veteran_days × veteran_relay_scaling_factor' in html
+        assert '1.0× (under 10 relays) to 1.3× (300+ relays)' in html
+
+        # Podium fleets have 11–13 relays, so the rendered factor is 1.05.
+        # The ranking cell is that product, rounded the way production formats it.
+        assert '110 days × 1.05' in rendered_aroi_leaderboards
+        assert '120 days × 1.05' in rendered_aroi_leaderboards
+        assert '130 days × 1.05' in rendered_aroi_leaderboards
+        # Score must sit in that operator's row, not merely somewhere in the section.
+        for name, score in (('Operator1', '116'), ('Operator2', '126'), ('Operator3', '136')):
+            row = re.search(
+                rf'{name}\s*</strong>(?:(?!</tr>).)*>{score}</span>',
+                html,
+                re.DOTALL,
+            )
+            assert row, f'{name} row missing tenure score {score}'
+        assert 'days * ' not in rendered_aroi_leaderboards
+
     def test_template_macro_integration(self, rendered_aroi_leaderboards):
         """Pagination integrates correctly with template macros."""
         # Table structures that indicate macro execution
