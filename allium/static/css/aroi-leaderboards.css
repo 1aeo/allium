@@ -52,12 +52,19 @@
     table-layout: fixed;
     width: 100%;
 }
-/* Only the list column gives up width. Rank, operator, and metric cells
-   wrap onto another line instead of being clipped or scrolling the page. */
+/* Only the list column gives up width. Other cells wrap, and overflow is
+   clipped inside the cell so a nowrap badge or figure cannot paint over
+   the next column. */
 .aroi-rankings-table.aroi-flex-list th,
 .aroi-rankings-table.aroi-flex-list td {
+    overflow: hidden;
     white-space: normal;
     overflow-wrap: break-word;
+}
+.aroi-rankings-table.aroi-flex-list .text-nowrap,
+.aroi-rankings-table.aroi-flex-list .badge {
+    white-space: normal;
+    max-width: 100%;
 }
 .aroi-rankings-table.aroi-flex-list th.aroi-breakdown-col,
 .aroi-rankings-table.aroi-flex-list td.aroi-breakdown-cell {
