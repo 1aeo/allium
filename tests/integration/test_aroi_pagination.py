@@ -113,6 +113,31 @@ class TestAROIPaginationSystem:
         assert re.search(r'Ranks \d+-\d+', rendered_aroi_leaderboards), \
             "Expected at least some pagination rank headers"
 
+    def test_network_veterans_column_is_tenure_days(self, rendered_aroi_leaderboards):
+        """Network Veterans names the ranking column by the metric and its unit.
+
+        The value is calendar days since the earliest relay was first seen,
+        times a 1.0×–1.3× fleet-size scale.
+        """
+        section = re.search(
+            r'<section id="network_veterans".*?</section>',
+            rendered_aroi_leaderboards,
+            re.DOTALL,
+        )
+        assert section is not None, 'network_veterans section missing'
+        html = section.group()
+        # Three paginated copies of the rankings table.
+        assert html.count('>Tenure (days)</th>') == 3
+        assert 'Key Metric' not in html
+        assert '× total relay count' not in html
+        assert 'days_since_first_relay' not in html
+        assert 'veteran_days × veteran_relay_scaling_factor' in html
+        assert '1.0× (under 10 relays) to 1.3× (300+ relays)' in html
+
+        # Podium performance cell shows days times the fleet-size scale.
+        assert 'days × 1.0' in rendered_aroi_leaderboards
+        assert 'days * ' not in rendered_aroi_leaderboards
+
     def test_template_macro_integration(self, rendered_aroi_leaderboards):
         """Pagination integrates correctly with template macros."""
         # Table structures that indicate macro execution
