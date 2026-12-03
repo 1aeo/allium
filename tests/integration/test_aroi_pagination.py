@@ -123,6 +123,28 @@ class TestAROIPaginationSystem:
         assert '<th title=' in rendered_aroi_leaderboards
         assert 'Operator (AROI)' in rendered_aroi_leaderboards
 
+    def test_os_count_column_uses_oses_label(self, rendered_aroi_leaderboards):
+        """The OS-count column is labeled OSes, matching Distinct OSes.
+
+        Bandwidth, network veterans, reliability masters, and legacy titans
+        each render that column on all three pagination pages.
+        """
+        rendered = rendered_aroi_leaderboards
+        assert '>Platforms</th>' not in rendered
+        assert 'title="Platforms:' not in rendered
+        assert rendered.count('>OSes</th>') == 12
+        for category in ('bandwidth', 'network_veterans', 'reliability_masters', 'legacy_titans'):
+            section = re.search(
+                rf'<section id="{category}".*?</section>',
+                rendered,
+                re.DOTALL,
+            )
+            assert section, category
+            assert section.group().count('>OSes</th>') == 3, category
+            assert 'OS diversity:' in section.group() or 'distinct operating systems (OSes)' in section.group()
+        # OS Polyglots keeps its own primary-metric header.
+        assert '>Distinct OSes</th>' in rendered
+
     def test_skeleton_css_integration(self):
         """Pagination CSS is defined in AROI page CSS.
 
