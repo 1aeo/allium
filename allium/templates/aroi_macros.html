@@ -378,7 +378,7 @@
                         <span class="aroi-breakdown-list">{{ entry.country_count }}{% if entry.countries|length > 0 %} ({{ entry.countries|join(', ') }}){% endif %}</span>
                     </td>
                     <td>
-                        <span title="Platforms: {{ entry.platforms|join(', ') }}">
+                        <span title="Platforms: {{ entry.platforms|join(', ') }}{% if entry.non_linux_count > 0 %}; {{ entry.non_linux_count }} non-Linux{% endif %}">
                             {{ entry.platform_count }}
                             {% if entry.non_linux_count > 0 %}
                                 <small class="text-success" title="Relays promoting OS diversity beyond Linux dominance">({{ entry.non_linux_count }} non-Linux)</small>

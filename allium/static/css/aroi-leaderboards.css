@@ -52,11 +52,18 @@
     table-layout: fixed;
     width: 100%;
 }
+/* Only the list column gives up width. Rank, operator, and metric cells
+   wrap onto another line instead of being clipped or scrolling the page. */
 .aroi-rankings-table.aroi-flex-list th,
 .aroi-rankings-table.aroi-flex-list td {
+    white-space: normal;
+    overflow-wrap: break-word;
+}
+.aroi-rankings-table.aroi-flex-list th.aroi-breakdown-col,
+.aroi-rankings-table.aroi-flex-list td.aroi-breakdown-cell {
     overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
+    overflow-wrap: normal;
 }
 .aroi-rankings-table.aroi-flex-list .aroi-breakdown-list {
     display: block;
@@ -83,9 +90,9 @@
 .aroi-geographic-table.aroi-flex-list thead th:nth-child(4),
 .aroi-frontier-table.aroi-flex-list thead th:nth-child(4) { width: 12%; }
 .aroi-geographic-table.aroi-flex-list thead th:nth-child(5),
-.aroi-frontier-table.aroi-flex-list thead th:nth-child(5) { width: 7%; }
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(5) { width: 9%; }
 .aroi-geographic-table.aroi-flex-list thead th:nth-child(6),
-.aroi-frontier-table.aroi-flex-list thead th:nth-child(6) { width: 42%; }
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(6) { width: 40%; }
 
 /* Network Veterans: 8 columns, list is last. */
 .aroi-category-table.aroi-flex-list thead th:nth-child(1) { width: 5%; }
