@@ -43,20 +43,20 @@
 .aroi-category-table thead th:nth-child(7) { width: 10%; }
 .aroi-category-table thead th:nth-child(8) { width: 15%; }
 
-/* Text lists on the operator leaderboards (specialization columns, and the
-   country list on Bandwidth Capacity). Other columns stay as wide as their
-   text. The list column takes the width the window has left and ellipsizes
-   only when the list does not fit. */
-.aroi-rankings-table.aroi-flex-list thead th:not(.aroi-breakdown-col),
-.aroi-rankings-table.aroi-flex-list tbody td:not(.aroi-breakdown-cell) {
-    width: 1%;
-    white-space: nowrap;
-}
-.aroi-rankings-table.aroi-flex-list thead th.aroi-breakdown-col,
-.aroi-rankings-table.aroi-flex-list tbody td.aroi-breakdown-cell {
+/* Text lists (specialization columns, and Bandwidth Capacity's country list).
+   Fixed layout keeps every one of these tables inside the window: a long
+   list ellipsizes, and the wrapper never grows a horizontal scrollbar.
+   Percentages sum to 100, with the list column the widest share. */
+.aroi-no-hscroll { overflow-x: hidden; }
+.aroi-rankings-table.aroi-flex-list {
+    table-layout: fixed;
     width: 100%;
-    max-width: 0;
-    min-width: 12rem;
+}
+.aroi-rankings-table.aroi-flex-list th,
+.aroi-rankings-table.aroi-flex-list td {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 .aroi-rankings-table.aroi-flex-list .aroi-breakdown-list {
     display: block;
@@ -64,6 +64,48 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+/* OS Polyglots / Non-Linux Powerhouses: 5 columns, list is last. */
+.aroi-platform-table.aroi-flex-list thead th:nth-child(1) { width: 5%; }
+.aroi-platform-table.aroi-flex-list thead th:nth-child(2) { width: 22%; }
+.aroi-platform-table.aroi-flex-list thead th:nth-child(3) { width: 16%; }
+.aroi-platform-table.aroi-flex-list thead th:nth-child(4) { width: 12%; }
+.aroi-platform-table.aroi-flex-list thead th:nth-child(5) { width: 45%; }
+
+/* Global Powerhouses / Jurisdiction Globetrotters / Frontier Builders:
+   6 columns, list is last. */
+.aroi-geographic-table.aroi-flex-list thead th:nth-child(1),
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(1) { width: 5%; }
+.aroi-geographic-table.aroi-flex-list thead th:nth-child(2),
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(2) { width: 20%; }
+.aroi-geographic-table.aroi-flex-list thead th:nth-child(3),
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(3) { width: 14%; }
+.aroi-geographic-table.aroi-flex-list thead th:nth-child(4),
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(4) { width: 12%; }
+.aroi-geographic-table.aroi-flex-list thead th:nth-child(5),
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(5) { width: 7%; }
+.aroi-geographic-table.aroi-flex-list thead th:nth-child(6),
+.aroi-frontier-table.aroi-flex-list thead th:nth-child(6) { width: 42%; }
+
+/* Network Veterans: 8 columns, list is last. */
+.aroi-category-table.aroi-flex-list thead th:nth-child(1) { width: 5%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(2) { width: 18%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(3) { width: 8%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(4) { width: 10%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(5) { width: 12%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(6) { width: 8%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(7) { width: 8%; }
+.aroi-category-table.aroi-flex-list thead th:nth-child(8) { width: 31%; }
+
+/* Bandwidth Capacity: 8 columns, the country list is column 7. */
+.aroi-standard-table.aroi-flex-list thead th:nth-child(1) { width: 5%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(2) { width: 15%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(3) { width: 10%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(4) { width: 12%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(5) { width: 11%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(6) { width: 13%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(7) { width: 24%; }
+.aroi-standard-table.aroi-flex-list thead th:nth-child(8) { width: 10%; }
 
 /* AROI Validation Champions — 10 columns.
    Columns 1–2 (5% + 25%) come from .aroi-rankings-table.
