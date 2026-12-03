@@ -55,11 +55,25 @@
 /* Only the list text ellipsizes. Other cells wrap, and badges and
    nowrap figures wrap too, so they cannot paint over the next column.
    The cell itself stays overflow:visible so the CSS tooltip drawn above
-   a [title] element is not clipped. */
+   a [title] element is not clipped.
+   Bootstrap's <=767px rule
+   (.table-responsive > .table > tbody > tr > td { white-space: nowrap },
+   specificity 0,2,3) would otherwise win. These tables hide horizontal
+   overflow, so that nowrap paints operator names and counts over the
+   next column and clips the last column. The selectors below outrank it.
+   overflow-wrap is not inherited, so it is repeated on the cell's
+   descendants; a nowrap breakdown list still ellipsizes as one line. */
 .aroi-rankings-table.aroi-flex-list th,
 .aroi-rankings-table.aroi-flex-list td {
     overflow: visible;
+    overflow-wrap: break-word;
+}
+.table-responsive.aroi-no-hscroll > .aroi-rankings-table.aroi-flex-list > thead > tr > th,
+.table-responsive.aroi-no-hscroll > .aroi-rankings-table.aroi-flex-list > tbody > tr > td {
     white-space: normal;
+}
+.aroi-rankings-table.aroi-flex-list th *,
+.aroi-rankings-table.aroi-flex-list td * {
     overflow-wrap: break-word;
 }
 .aroi-rankings-table.aroi-flex-list .text-nowrap,
@@ -67,8 +81,8 @@
     white-space: normal;
     max-width: 100%;
 }
-.aroi-rankings-table.aroi-flex-list th.aroi-breakdown-col,
-.aroi-rankings-table.aroi-flex-list td.aroi-breakdown-cell {
+.table-responsive.aroi-no-hscroll > .aroi-rankings-table.aroi-flex-list > thead > tr > th.aroi-breakdown-col,
+.table-responsive.aroi-no-hscroll > .aroi-rankings-table.aroi-flex-list > tbody > tr > td.aroi-breakdown-cell {
     white-space: nowrap;
     overflow-wrap: normal;
 }
