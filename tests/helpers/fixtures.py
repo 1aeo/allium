@@ -253,7 +253,10 @@ class TestDataFactory:
             entry.veteran_relay_scaling_factor = 1.05
         else:
             entry.veteran_relay_scaling_factor = 1.0
-        entry.veteran_score = (100 + (rank * 10)) * (10 + rank)
+        # Whole days, matching aroileaders' "{:.0f}" display of days × scale.
+        entry.veteran_score = (
+            f"{entry.veteran_days * entry.veteran_relay_scaling_factor:.0f}"
+        )
         entry.reliability_score = f'{90.0 + rank:.1f}%'
         entry.reliability_average = f'{90.0 + rank:.1f}%'
         entry.unique_ipv4_count = 10 + rank

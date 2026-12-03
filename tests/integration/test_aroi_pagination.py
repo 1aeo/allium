@@ -135,9 +135,13 @@ class TestAROIPaginationSystem:
         assert '1.0× (under 10 relays) to 1.3× (300+ relays)' in html
 
         # Podium fleets have 11–13 relays, so the rendered factor is 1.05.
+        # The ranking cell is that product, rounded the way production formats it.
         assert '110 days × 1.05' in rendered_aroi_leaderboards
         assert '120 days × 1.05' in rendered_aroi_leaderboards
         assert '130 days × 1.05' in rendered_aroi_leaderboards
+        assert '>116</span>' in html
+        assert '>126</span>' in html
+        assert '>136</span>' in html
         assert 'days * ' not in rendered_aroi_leaderboards
 
     def test_template_macro_integration(self, rendered_aroi_leaderboards):
