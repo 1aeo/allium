@@ -22,7 +22,7 @@ Allium is a static site generator with minimal attack surface:
 
 - **Global autoescape**: All Jinja2 output escaped by default (`lib/page_writer.py`)
 - **Centralized escaping**: `lib/html_escape_utils.py` (`safe_html_escape`, `escape_relay_fields`) for consistent sanitization
-- **URL scheme and `--base-url` validation**: `allium.py::validate_url_arguments()` parses `--onionoo-details-url`, `--onionoo-uptime-url`, `--onionoo-bandwidth-url`, `--aroi-url`, `--exit-dns-health-url`, and `--base-url` with `urllib.parse.urlsplit`, rejecting non-`http`/`https` schemes (e.g., `file://`, `ftp://`) and rejecting scheme-relative `//...` or bare `/` `--base-url` values (including browser-normalized whitespace/backslash variants)
+- **URL scheme and `--base-url` validation**: `allium.py::validate_url_arguments()` parses `--onionoo-details-url`, `--onionoo-uptime-url`, `--onionoo-bandwidth-url`, `--aroi-url`, `--exit-dns-health-url`, and `--base-url` with `urllib.parse.urlsplit`, rejecting malformed URLs, missing hostnames, invalid ports, non-`http`/`https` schemes (e.g., `file://`, `ftp://`), and scheme-relative `//...`, bare `/`, or query/fragment `--base-url` values (including browser-normalized whitespace/backslash variants)
 - **IP validation**: Python `ipaddress` module via `lib/ip_utils.py` for safe parsing
 - **Static output**: No server-side code execution
 
