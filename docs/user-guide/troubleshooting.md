@@ -70,10 +70,10 @@ builds without charts.
 
 ## Permission Issues
 
-### "Permission denied creating output directory"
+### "Permission denied creating or writing output directory"
 
 ```
-❌ Error: Permission denied creating output directory './www'
+❌ Error: Permission denied creating or writing output directory './www'
 ```
 
 **Solution**: Use a different output directory:
@@ -178,7 +178,7 @@ Steady-state generation takes 2–5 minutes with `--apis all` (1–2 minutes wit
 
 ### Static files not updating
 
-`_sync_static_files` syncs new or modified static files incrementally on every run (`Static files: <copied> updated, <skipped> unchanged`). Unchanged files are skipped by size, mtime, and byte comparison (`filecmp.cmp`).
+`_sync_static_files` syncs new or modified static files incrementally on every run (`Static files: <copied> updated, <skipped> unchanged`). Unchanged files are skipped by size, mtime, and byte comparison.
 
 **To force a clean static copy**:
 ```bash
