@@ -218,6 +218,25 @@ class TestAuthorityMonitor:
         
         assert result['online'] == False
         assert result['latency_ms'] is None
+
+    @patch('allium.lib.consensus.authority_monitor.socket.socket')
+    def test_check_authority_invalid_endpoint_and_closes_socket_on_error(self, mock_socket_class):
+        """Invalid endpoint URL is handled gracefully and socket is always closed on exception."""
+        monitor = AuthorityMonitor()
+        bad_port = monitor._check_authority('bad', 'http://127.0.0.1:notaport')
+        assert bad_port['online'] is False
+        assert bad_port['error'] is not None
+
+        no_host = monitor._check_authority('missing', 'http:///path')
+        assert no_host['online'] is False
+        assert 'Invalid authority endpoint' in no_host['error']
+
+        mock_sock = MagicMock()
+        mock_sock.connect_ex.side_effect = RuntimeError('unexpected failure')
+        mock_socket_class.return_value = mock_sock
+        errored = monitor._check_authority('test', 'http://127.0.0.1:80')
+        assert errored['online'] is False
+        mock_sock.close.assert_called_once()
     
     def test_caching(self):
         """Test that results are cached."""

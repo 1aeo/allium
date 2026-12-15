@@ -429,3 +429,29 @@ def test_partial_metadata_capabilities_keep_healthy_copy_working(monkeypatch, tm
     target = tmp_path / 'nested' / 'copied'
     assert target.read_bytes() == b'content'
     assert target.stat().st_mtime_ns == source.stat().st_mtime_ns
+
+
+def test_unrooted_atomic_file_refuses_symlink_and_chmods_via_fd(tmp_path):
+    outside = tmp_path / 'outside.txt'
+    outside.write_text('keep')
+    target = tmp_path / 'target.txt'
+    target.write_text('initial')
+    target.chmod(0o600)
+
+    with pytest.raises(OSError, match='symbolic link'):
+        with io.atomic_file(target, 'w', refuse_symlink=True) as handle:
+            handle.write('new content')
+            target.unlink()
+            _symlink(target, outside)
+
+    assert outside.read_text() == 'keep'
+    assert target.is_symlink()
+
+
+def test_file_io_and_cache_manager_atomic_and_missing_stat(tmp_path):
+    manager = io.CacheManager(str(tmp_path))
+    assert manager.get_cache_age('missing') is None
+    _symlink(tmp_path / 'loop.json', tmp_path / 'loop.json')
+    assert manager.get_cache_age('loop') is None
+    assert manager.write_text_file('sample.txt', 'hello') is True
+    assert (tmp_path / 'sample.txt').read_text() == 'hello'

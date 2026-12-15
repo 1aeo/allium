@@ -7,11 +7,36 @@ to enable historic bandwidth leaderboard categories similar to uptime leaderboar
 
 import math
 import statistics
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from .statistical_utils import StatisticalUtils
 from .time_utils import ONIONOO_HISTORY_PERIODS, parse_onionoo_timestamp
 from .uptime_utils import index_relays_by_fingerprint
+
+
+def _finite_bandwidth(value):
+    """Whether a raw or scaled bandwidth sample is a finite, non-negative number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
+_finite_history_number = _finite_bandwidth
+
+
+def _safe_scale(value, factor):
+    """Multiply a finite, non-negative sample by factor, or return None when invalid."""
+    if not _finite_bandwidth(value) or not _finite_bandwidth(factor):
+        return None
+    try:
+        scaled = value * factor
+    except OverflowError:
+        return None
+    return scaled if _finite_bandwidth(scaled) else None
+
 
 def calculate_total_data_from_history(history_data):
     """Calculate total bytes transferred from an Onionoo bandwidth history object.
@@ -26,14 +51,29 @@ def calculate_total_data_from_history(history_data):
     Returns:
         dict: {'1_month': bytes, '6_months': bytes, '1_year': bytes, '5_years': bytes}
     """
+    if not isinstance(history_data, dict):
+        return {period: 0 for period in ONIONOO_HISTORY_PERIODS}
     result = {}
     for period in ONIONOO_HISTORY_PERIODS:
-        pd = history_data.get(period, {})
+        pd = history_data.get(period)
+        if not isinstance(pd, dict):
+            result[period] = 0
+            continue
         factor = pd.get('factor', 0)
         interval = pd.get('interval', 0)
         values = pd.get('values', [])
-        if factor and interval and values:
-            result[period] = sum(v * factor for v in values if v is not None) * interval
+        if (isinstance(values, (list, tuple)) and values
+                and _finite_bandwidth(factor) and factor > 0
+                and _finite_bandwidth(interval) and interval > 0):
+            scaled_values = [s for v in values if (s := _safe_scale(v, factor)) is not None]
+            if scaled_values:
+                try:
+                    total = sum(scaled_values) * interval
+                except OverflowError:
+                    total = None
+                result[period] = total if _finite_bandwidth(total) else 0
+            else:
+                result[period] = 0
         else:
             result[period] = 0
     return result
@@ -41,13 +81,18 @@ def calculate_total_data_from_history(history_data):
 
 def calculate_relay_bandwidth_average(bandwidth_values):
     """Calculate average bandwidth from a list of bandwidth values."""
-    if not bandwidth_values:
+    if not isinstance(bandwidth_values, (list, tuple)) or not bandwidth_values:
         return 0.0
     
     total = count = 0
     for v in bandwidth_values:
-        if v is not None and isinstance(v, (int, float)) and v >= 0:
-            total += v
+        if _finite_bandwidth(v):
+            try:
+                total += v
+            except OverflowError:
+                return 0.0
+            if not _finite_bandwidth(total):
+                return 0.0
             count += 1
     
     return total / count if count >= 30 else 0.0  # Need at least 30 data points
@@ -84,10 +129,15 @@ def _get_stability_category(cv, network_cv_stats):
 
 def _calculate_bandwidth_stability(mean_bandwidth, std_dev, network_cv_stats, bandwidth_formatter):
     """Calculate bandwidth stability (coefficient of variation) metrics."""
-    if mean_bandwidth <= 0 or std_dev < 0:
+    if not _finite_bandwidth(mean_bandwidth) or mean_bandwidth <= 0 or not _finite_bandwidth(std_dev):
         return None
         
-    cv = (std_dev / mean_bandwidth) * 100
+    try:
+        cv = (std_dev / mean_bandwidth) * 100
+    except OverflowError:
+        return None
+    if not math.isfinite(cv):
+        return None
     category, color = _get_stability_category(cv, network_cv_stats)
     
     # Format units
@@ -111,16 +161,6 @@ def _calculate_bandwidth_stability(mean_bandwidth, std_dev, network_cv_stats, ba
         'mean_unit': mean_unit
     }
 
-def _finite_bandwidth(value):
-    """Whether a raw or scaled bandwidth sample is a finite, non-negative number."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    try:
-        return math.isfinite(value) and value >= 0
-    except OverflowError:
-        return False
-
-
 def _calculate_peak_performance(operator_relays, bandwidth_map, period, mean_bandwidth):
     """Calculate peak performance and capacity utilization metrics."""
     if not _finite_bandwidth(mean_bandwidth) or mean_bandwidth <= 0:
@@ -129,23 +169,28 @@ def _calculate_peak_performance(operator_relays, bandwidth_map, period, mean_ban
     historical_max_by_period = {}
     
     for relay in operator_relays:
+        if not isinstance(relay, dict):
+            continue
         fingerprint = relay.get('fingerprint', '')
         if not fingerprint:
             continue
             
         relay_bandwidth = bandwidth_map.get(fingerprint)
-        if not relay_bandwidth or not relay_bandwidth.get('read_history'):
+        read_history = relay_bandwidth.get('read_history') if isinstance(relay_bandwidth, dict) else None
+        if not isinstance(read_history, dict):
             continue
             
         # Historical values for peak detection
         for hist_period in ['1_year', '5_years']:
-            hist_data = relay_bandwidth['read_history'].get(hist_period, {})
-            if hist_data.get('values') and hist_data.get('factor'):
-                hist_factor = hist_data['factor']
-                if not _finite_bandwidth(hist_factor):
-                    continue
-                hist_values = [scaled for v in hist_data['values']
-                               if _finite_bandwidth(v) and _finite_bandwidth(scaled := v * hist_factor)]
+            hist_data = read_history.get(hist_period)
+            if not isinstance(hist_data, dict):
+                continue
+            hist_values_raw = hist_data.get('values')
+            hist_factor = hist_data.get('factor')
+            if (isinstance(hist_values_raw, (list, tuple)) and hist_values_raw
+                    and _finite_bandwidth(hist_factor) and hist_factor > 0):
+                hist_values = [scaled for v in hist_values_raw
+                               if (scaled := _safe_scale(v, hist_factor)) is not None]
                 if hist_values:
                     period_max = max(hist_values)
                     if hist_period not in historical_max_by_period or period_max > historical_max_by_period[hist_period]:
@@ -215,6 +260,8 @@ def _calculate_growth_trend(operator_relays, bandwidth_map, period):
         return None
     
     growth_rate = ((recent_avg - older_avg) / older_avg) * 100
+    if not math.isfinite(growth_rate):
+        return None
     
     # Simplified trend description
     if growth_rate > 5:
@@ -226,8 +273,9 @@ def _calculate_growth_trend(operator_relays, bandwidth_map, period):
     
     # These are thirds of observed slots, as before. Missing dates are not
     # zero traffic, and labels must describe the actual observations compared.
-    recent_start, data_end = (datetime.fromtimestamp(stamp, timezone.utc) for stamp in (stamps[-third], stamps[-1]))
-    older_start, older_end = (datetime.fromtimestamp(stamp, timezone.utc) for stamp in (stamps[0], stamps[third - 1]))
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    recent_start, data_end = (epoch + timedelta(seconds=stamp) for stamp in (stamps[-third], stamps[-1]))
+    older_start, older_end = (epoch + timedelta(seconds=stamp) for stamp in (stamps[0], stamps[third - 1]))
     recent_display = f"most recent ({recent_start.strftime('%b %d')} - {data_end.strftime('%b %d, %Y')})"
     older_display = f"least recent ({older_start.strftime('%b %d')} - {older_end.strftime('%b %d, %Y')})"
     display = f"{trend_desc} ({growth_rate:+.1f}%) for {recent_display} vs {older_display}"
@@ -254,7 +302,8 @@ def calculate_bandwidth_reliability_metrics(
         'capacity_utilization': None
     }
     
-    if not operator_relays or not bandwidth_data or mean_bandwidth <= 0:
+    if (not operator_relays or (not bandwidth_data and bandwidth_map is None)
+            or not _finite_bandwidth(mean_bandwidth) or mean_bandwidth <= 0):
         return metrics
     
     # Use pre-built map if provided, otherwise build one (backwards compatibility)
@@ -280,21 +329,11 @@ def calculate_bandwidth_reliability_metrics(
 _BANDWIDTH_INTERVALS = {'1_month': 86400, '6_months': 86400, '1_year': 172800, '5_years': 864000}
 
 
-def _finite_history_number(value):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    try:
-        return math.isfinite(value) and value >= 0
-    except OverflowError:
-        return False
-
-
 def _scaled_history_value(value, factor):
     """A valid normalized observation in original bytes/s, or None for a gap."""
     if not _finite_history_number(value) or value > 999:
         return None
-    scaled = value * factor
-    return scaled if _finite_history_number(scaled) else None
+    return _safe_scale(value, factor)
 
 
 def _operator_bandwidth_series(operator_relays, bandwidth_data, period, bandwidth_map=None):
@@ -316,10 +355,17 @@ def _operator_bandwidth_series(operator_relays, bandwidth_data, period, bandwidt
     interval = _BANDWIDTH_INTERVALS[period]
     totals = {}
     for relay in operator_relays:
-        row = bandwidth_map.get(relay.get('fingerprint'))
+        if not isinstance(relay, dict):
+            continue
+        fp = relay.get('fingerprint')
+        if not isinstance(fp, str) or not fp:
+            continue
+        row = bandwidth_map.get(fp)
         history = row.get('read_history') if isinstance(row, dict) else None
         block = history.get(period) if isinstance(history, dict) else None
-        if not isinstance(block, dict) or block.get('interval') != interval:
+        if (not isinstance(block, dict)
+                or isinstance(block.get('interval'), bool)
+                or block.get('interval') != interval):
             continue
         first, last = (parse_onionoo_timestamp(block.get(key)) for key in ('first', 'last'))
         values, factor = block.get('values'), block.get('factor')
@@ -383,28 +429,33 @@ def extract_relay_bandwidth_for_period(operator_relays, bandwidth_data, time_per
         bandwidth_map = build_bandwidth_map(bandwidth_data) if bandwidth_data else {}
     
     for relay in operator_relays:
+        if not isinstance(relay, dict):
+            continue
         fingerprint = relay.get('fingerprint', '')
         nickname = relay.get('nickname', 'Unknown')
         
-        if not fingerprint:
+        if not isinstance(fingerprint, str) or not fingerprint:
             continue
             
         relay_bandwidth = bandwidth_map.get(fingerprint)
-        if relay_bandwidth and relay_bandwidth.get('read_history'):
-            period_data = relay_bandwidth['read_history'].get(time_period, {})
-            if period_data.get('values') and period_data.get('factor'):
-                factor = period_data['factor']
-                actual_values = [v * factor for v in period_data['values'] if v is not None]
-                
-                avg_bandwidth = calculate_relay_bandwidth_average(actual_values)
-                if avg_bandwidth > 0:
-                    bandwidth_values.append(avg_bandwidth)
-                    relay_breakdown[fingerprint] = {
-                        'nickname': nickname,
-                        'fingerprint': fingerprint,
-                        'bandwidth': avg_bandwidth,
-                        'data_points': len(actual_values)
-                    }
+        read_history = relay_bandwidth.get('read_history') if isinstance(relay_bandwidth, dict) else None
+        if isinstance(read_history, dict):
+            period_data = read_history.get(time_period)
+            if isinstance(period_data, dict):
+                values = period_data.get('values')
+                factor = period_data.get('factor')
+                if isinstance(values, (list, tuple)) and values and _finite_bandwidth(factor) and factor > 0:
+                    actual_values = [s for v in values if (s := _safe_scale(v, factor)) is not None]
+
+                    avg_bandwidth = calculate_relay_bandwidth_average(actual_values)
+                    if avg_bandwidth > 0:
+                        bandwidth_values.append(avg_bandwidth)
+                        relay_breakdown[fingerprint] = {
+                            'nickname': nickname,
+                            'fingerprint': fingerprint,
+                            'bandwidth': avg_bandwidth,
+                            'data_points': len(actual_values)
+                        }
     
     return {
         'bandwidth_values': bandwidth_values,
@@ -414,7 +465,7 @@ def extract_relay_bandwidth_for_period(operator_relays, bandwidth_data, time_per
 
 def process_all_bandwidth_data_consolidated(all_relays, bandwidth_data, include_flag_analysis=True):
     """Consolidated bandwidth data processing function."""
-    if not bandwidth_data or not all_relays:
+    if not isinstance(bandwidth_data, dict) or not bandwidth_data or not all_relays:
         return {'relay_bandwidth_data': {}, 'network_flag_statistics': {} if include_flag_analysis else None}
     
     # Create fingerprint mapping
@@ -425,26 +476,32 @@ def process_all_bandwidth_data_consolidated(all_relays, bandwidth_data, include_
     network_flag_data = {}
     
     # Process bandwidth data
-    for bandwidth_relay in bandwidth_data.get('relays', []):
+    relays_list = bandwidth_data.get('relays')
+    for bandwidth_relay in (relays_list if isinstance(relays_list, list) else ()):
+        if not isinstance(bandwidth_relay, dict):
+            continue
         fingerprint = bandwidth_relay.get('fingerprint')
-        if not fingerprint:
+        if not isinstance(fingerprint, str) or not fingerprint:
             continue
             
         relay_obj = relay_fingerprint_map.get(fingerprint)
         bandwidth_averages = {'6_months': 0.0, '1_year': 0.0, '5_years': 0.0}
-        read_history = bandwidth_relay.get('read_history', {})
+        raw_read_history = bandwidth_relay.get('read_history')
+        read_history = raw_read_history if isinstance(raw_read_history, dict) else {}
         
         for period in ['6_months', '1_year', '5_years']:
-            period_data = read_history.get(period, {})
-            if period_data.get('values') and period_data.get('factor'):
-                factor = period_data['factor']
-                actual_values = [v * factor for v in period_data['values'] if v is not None]
-                bandwidth_averages[period] = calculate_relay_bandwidth_average(actual_values)
+            period_data = read_history.get(period)
+            if isinstance(period_data, dict):
+                values = period_data.get('values')
+                factor = period_data.get('factor')
+                if isinstance(values, (list, tuple)) and values and _finite_bandwidth(factor) and factor > 0:
+                    actual_values = [s for v in values if (s := _safe_scale(v, factor)) is not None]
+                    bandwidth_averages[period] = calculate_relay_bandwidth_average(actual_values)
         
         # Flag analysis
         flag_data = {}
-        if include_flag_analysis and relay_obj:
-            flags = relay_obj.get('flags', [])
+        flags = relay_obj.get('flags') if isinstance(relay_obj, dict) else None
+        if include_flag_analysis and isinstance(flags, (list, tuple, set)):
             for flag in ['Fast', 'Stable', 'Guard', 'Exit', 'HSDir', 'V2Dir', 'Authority', 'Running']:
                 if flag in flags:
                     if flag not in network_flag_data:
@@ -459,7 +516,7 @@ def process_all_bandwidth_data_consolidated(all_relays, bandwidth_data, include_
                     flag_data[flag] = bandwidth_averages
         
         # Calculate total data transferred (read + write) per period
-        write_total = calculate_total_data_from_history(bandwidth_relay.get('write_history', {}))
+        write_total = calculate_total_data_from_history(bandwidth_relay.get('write_history'))
         read_total = calculate_total_data_from_history(read_history)
         total_data = {p: write_total.get(p, 0) + read_total.get(p, 0)
                       for p in ONIONOO_HISTORY_PERIODS}
@@ -487,6 +544,8 @@ def process_all_bandwidth_data_consolidated(all_relays, bandwidth_data, include_
                     # Use unified statistical utilities (same statistics.mean/
                     # stdev as before, so values are byte-identical)
                     stats = StatisticalUtils.calculate_basic_statistics(values)
+                    if stats is None:
+                        continue
                     mean_bw = stats['mean']
                     std_dev = stats['std_dev']
 

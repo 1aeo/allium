@@ -23,6 +23,12 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Union
 from .error_handlers import handle_file_io_errors, handle_json_errors
 
+_ABSENT_PATH_ERRNOS = tuple(
+    getattr(errno, name)
+    for name in ("ENOENT", "ENOTDIR", "EBADF", "ELOOP")
+    if hasattr(errno, name)
+)
+
 try:
     import fcntl as _fcntl
 except ImportError:  # Windows
@@ -592,6 +598,8 @@ def atomic_file(path, mode="w", encoding="utf-8", *, root=None, refuse_symlink=F
             if target_mode is not None:
                 temporary.chmod(target_mode)
             yield handle
+        if refuse_symlink and path.is_symlink():
+            raise OSError(f"{path} is a symbolic link; refusing to replace it")
         temporary.replace(path)
         temporary = None
     finally:
@@ -652,7 +660,7 @@ class FileIOManager:
             bool: True if successful, False if error
         """
         file_path = self.get_file_path(filename)
-        with open(file_path, "w", encoding=encoding) as f:
+        with atomic_file(file_path, encoding=encoding) as f:
             f.write(content)
         return True
     
@@ -755,10 +763,13 @@ class CacheManager(FileIOManager):
             float: Age in seconds or None if file doesn't exist
         """
         file_path = self.get_file_path(f"{cache_key}.json")
-        
-        if file_path.exists():
+
+        try:
             return time.time() - file_path.stat().st_mtime
-        return None
+        except OSError as exc:
+            if exc.errno in _ABSENT_PATH_ERRNOS:
+                return None
+            raise
 
 
 class TimestampManager(FileIOManager):

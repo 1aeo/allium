@@ -5,7 +5,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from allium.lib.page_writer import _cleanup_vanity_sort_files, _render_contact_variants, _write_html, write_misc
+from allium.lib.page_writer import (
+    _cleanup_vanity_sort_files, _clear_partial_output, _render_contact_variants, _write_html, write_misc,
+)
 from allium.lib.site_generator import _sync_static_files, generate_site
 from allium.lib.search_index import generate_search_index
 from allium.lib.search_discovery import generate_search_discovery
@@ -164,3 +166,81 @@ def test_preexisting_html_under_selected_root_link_can_be_rewritten(tmp_path):
     rewrite_internal_html_links(selected)
 
     assert (actual / "index.html").read_text(encoding="utf-8") == '<a href="page">page</a>'
+
+
+def test_write_misc_rejects_output_root(tmp_path):
+    output = tmp_path / "out"
+    output.mkdir()
+    with pytest.raises(ValueError, match="escapes the output directory"):
+        write_misc(SimpleNamespace(output_dir=str(output)), "all.html", ".")
+
+
+def test_vanity_cleanup_skips_regular_file_and_refuses_file_symlink(tmp_path):
+    index_file = tmp_path / "index.html"
+    index_file.write_text("root index", encoding="utf-8")
+    _cleanup_vanity_sort_files(str(index_file), str(tmp_path))
+    assert index_file.read_text(encoding="utf-8") == "root index"
+
+    linked = tmp_path / "linked.html"
+    linked.symlink_to(index_file)
+    with pytest.raises(OSError, match="symbolic link"):
+        _cleanup_vanity_sort_files(str(linked), str(tmp_path))
+    assert linked.is_symlink()
+
+
+def test_unvalidated_vanity_collision_preserves_validated_operator_and_root_files(tmp_path):
+    output = tmp_path / "output"
+    output.mkdir()
+    (output / "index.html").write_text("root index", encoding="utf-8")
+    (output / "misc").mkdir()
+    (output / "example.org").mkdir()
+    vanity_page = output / "example.org" / "index.html"
+    vanity_page.write_text("validated operator page", encoding="utf-8")
+    contact = output / "contact" / "deadbeef"
+    contact.mkdir(parents=True)
+    template = Mock()
+    template.render.return_value = "<html></html>"
+    relay_set = SimpleNamespace(
+        base_url="https://metrics.example",
+        chart_writer=None,
+        validated_aroi_domains=["example.org"],
+    )
+
+    _render_contact_variants(
+        template, relay_set, {"canonical_directory": "contact/deadbeef"},
+        str(contact), {"aroi_domain": "index.html", "is_validated_aroi": False}, str(output),
+    )
+    _render_contact_variants(
+        template, relay_set, {"canonical_directory": "contact/deadbeef"},
+        str(contact), {"aroi_domain": "example.org", "is_validated_aroi": False}, str(output),
+    )
+
+    assert (output / "index.html").read_text(encoding="utf-8") == "root index"
+    assert vanity_page.read_text(encoding="utf-8") == "validated operator page"
+
+
+def test_clear_partial_output_reraises_after_retries(tmp_path, monkeypatch):
+    output = tmp_path / "out"
+    partial = output / "contact"
+    partial.mkdir(parents=True)
+    attempts = []
+    monkeypatch.setattr("allium.lib.page_writer.time.sleep", lambda _s: None)
+
+    def failing_rmtree(*args, **kwargs):
+        attempts.append((args, kwargs))
+        raise PermissionError("locked")
+
+    monkeypatch.setattr("allium.lib.page_writer.safe_rmtree", failing_rmtree)
+    with pytest.raises(PermissionError, match="locked"):
+        _clear_partial_output(str(partial), str(output))
+    assert len(attempts) == 3
+
+
+def test_search_index_replaces_destination_symlink_without_writing_through(tmp_path):
+    outside = tmp_path / "outside.json"
+    outside.write_text("user data", encoding="utf-8")
+    target = tmp_path / "search-index.json"
+    target.symlink_to(outside)
+    generate_search_index({"relays": [], "sorted": {}}, str(target))
+    assert outside.read_text(encoding="utf-8") == "user data"
+    assert target.is_file() and not target.is_symlink()

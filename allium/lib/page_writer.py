@@ -17,6 +17,7 @@ import time
 import uuid
 from contextlib import nullcontext
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from jinja2 import Environment, FileSystemLoader, FileSystemBytecodeCache
@@ -61,7 +62,7 @@ from .search_discovery import MAX_HEAD_CHARS
 from .seo import canonical_url_for_output, clean_href, rewrite_internal_links
 from .worker_pool import fork_map
 from .file_io_utils import (
-    atomic_file, safe_directory, safe_read, safe_rmtree,
+    _child_directory, _safe_parent, atomic_file, safe_directory, safe_read, safe_rmtree,
     sanitize_path_component as _sanitize_path_component,
 )
 
@@ -663,10 +664,10 @@ def write_misc(
     """
     root = os.path.abspath(relay_set.output_dir)
     output = os.path.abspath(os.path.join(root, path))
-    if os.path.commonpath((root, output)) != root:
+    if os.path.commonpath((root, output)) != root or output == root:
         raise ValueError(f"HTML output path escapes the output directory: {path}")
     parent = root
-    for component in os.path.relpath(os.path.dirname(output), root).split(os.sep):
+    for component in Path(output).relative_to(root).parts[:-1]:
         parent = os.path.join(parent, component)
         if os.path.islink(parent):
             raise OSError(f"{parent} is a symbolic link; refusing to write HTML through it")
@@ -1244,8 +1245,16 @@ def _cleanup_vanity_sort_files(vanity_dir, output_root=None):
         raise OSError(f"{vanity_dir} is a symbolic link; refusing to clean or write vanity pages through it")
     vanity_dir = os.path.abspath(vanity_dir)
     output_root = os.path.abspath(output_root or os.path.dirname(vanity_dir))
-    try:
-        with safe_directory(vanity_dir, root=output_root) as directory_fd:
+    with _safe_parent(vanity_dir, output_root) as (parent_fd, name):
+        try:
+            mode = parent_fd.stat(name, follow_symlinks=False).st_mode
+        except FileNotFoundError:
+            return
+        if stat.S_ISLNK(mode):
+            raise OSError(f"{vanity_dir} is a symbolic link; refusing to clean or write vanity pages through it")
+        if not stat.S_ISDIR(mode):
+            return
+        with _child_directory(parent_fd, name) as directory_fd:
             for filename in directory_fd.listdir():
                 if not _is_vanity_page_file(filename):
                     continue
@@ -1253,13 +1262,10 @@ def _cleanup_vanity_sort_files(vanity_dir, output_root=None):
                     directory_fd.unlink(filename)
                 except FileNotFoundError:
                     pass
-    except FileNotFoundError:
-        return
-    try:
-        with safe_directory(os.path.dirname(vanity_dir), root=output_root) as parent_fd:
-            parent_fd.rmdir(os.path.basename(vanity_dir))
-    except OSError:
-        pass
+        try:
+            parent_fd.rmdir(name)
+        except OSError:
+            pass
 
 
 def _remove_stale_vanity_dirs(relay_set, sorted_values, output_root):
@@ -1346,12 +1352,20 @@ def _render_contact_variants(template, relay_set, base_template_args, dir_path, 
 
     if has_vanity_domain:
         safe_domain = _sanitize_path_component(aroi_domain.lower())
-        potential_vanity_dir = os.path.join(output_root, safe_domain)
-
-        _cleanup_vanity_sort_files(potential_vanity_dir, output_root)
-        if _vanity_dir_name(relay_set, contact_data):
-            vanity_dir = potential_vanity_dir
-            _make_output_directory(vanity_dir, output_root)
+        if _VANITY_DIR_NAME.match(safe_domain):
+            potential_vanity_dir = os.path.join(output_root, safe_domain)
+            if _vanity_dir_name(relay_set, contact_data):
+                _cleanup_vanity_sort_files(potential_vanity_dir, output_root)
+                vanity_dir = potential_vanity_dir
+                _make_output_directory(vanity_dir, output_root)
+            else:
+                validated = getattr(relay_set, 'validated_aroi_domains', ()) or ()
+                active_validated_dirs = {
+                    _sanitize_path_component(d.lower())
+                    for d in validated if isinstance(d, str) and d and d != 'none'
+                }
+                if not (getattr(relay_set, 'base_url', '') and safe_domain in active_validated_dirs):
+                    _cleanup_vanity_sort_files(potential_vanity_dir, output_root)
 
     # Determine which sort modes to generate
     relay_count = _contact_relay_count(base_template_args)
@@ -1516,6 +1530,8 @@ def _clear_partial_output(output_path, output_root):
         except OSError:
             if retry < 2:
                 time.sleep(0.1)
+            else:
+                raise
 
 
 def write_pages_by_key(relay_set, k):

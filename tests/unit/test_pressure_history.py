@@ -795,3 +795,24 @@ def test_series_latest_drops_incomplete_november_10_when_unpadded_november_9_sor
     padded["days"]["2026-11-09"] = padded["days"].pop("2026-11-9")
     assert pressure.partial_overload_days(padded) == {november_10}
     assert pressure.series_latest(padded)[1]["overload_share"][0] == november_9
+
+
+def test_pressure_save_uses_atomic_file_and_ignores_bool_publishers(tmp_path, monkeypatch):
+    calls = []
+    real_atomic = pressure.atomic_file
+
+    def tracked_atomic(*args, **kwargs):
+        calls.append((args, kwargs))
+        return real_atomic(*args, **kwargs)
+
+    monkeypatch.setattr(pressure, "atomic_file", tracked_atomic)
+    doc = pressure.empty_document()
+    for day in ("2025-01-01", "2025-01-02", "2025-01-03", "2025-01-05", "2025-01-06", "2025-01-07"):
+        doc["days"][day] = {"overload_sealed": True, "overload_publishers": 100, "overload_share": 1.0}
+    doc["days"]["2025-01-04"] = {"overload_sealed": True, "overload_publishers": True, "overload_share": 1.0}
+    pressure.save_document(doc, str(tmp_path))
+    assert len(calls) == 1
+    assert pressure._thin_sealed_months(doc) == set()
+
+    doc["days"]["2025-01-04"]["overload_publishers"] = 1
+    assert pressure._thin_sealed_months(doc) == {"2025-01"}

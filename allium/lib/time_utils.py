@@ -6,6 +6,7 @@ timestamps used throughout the allium codebase.
 """
 
 import functools
+import math
 import time as _time_module
 
 from datetime import datetime, timedelta, timezone
@@ -176,12 +177,15 @@ def format_timestamp(ts_ms):
     Returns:
         str: Formatted date string, or "N/A" if input is falsy
     """
-    if not ts_ms:
+    if not ts_ms or isinstance(ts_ms, bool) or not isinstance(ts_ms, (int, float)):
         return "N/A"
     try:
-        dt = datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc)
+        seconds = ts_ms / 1000
+        if not math.isfinite(seconds):
+            return "N/A"
+        dt = datetime.fromtimestamp(seconds, tz=timezone.utc)
         return dt.strftime('%Y-%m-%d %H:%M')
-    except (ValueError, TypeError, OSError):
+    except (ValueError, TypeError, OSError, OverflowError):
         return "N/A"
 
 
@@ -197,10 +201,13 @@ def format_timestamp_ago(ts_ms):
     Returns:
         str: Relative time string like "3 hours ago", or "N/A" if input is falsy
     """
-    if not ts_ms:
+    if not ts_ms or isinstance(ts_ms, bool) or not isinstance(ts_ms, (int, float)):
         return "N/A"
     try:
-        age_seconds = _time_module.time() - (ts_ms / 1000)
+        seconds = ts_ms / 1000
+        if not math.isfinite(seconds):
+            return "N/A"
+        age_seconds = _time_module.time() - seconds
         if age_seconds < 0:
             return "in the future"
         elif age_seconds < SECONDS_PER_HOUR:
@@ -209,5 +216,5 @@ def format_timestamp_ago(ts_ms):
             return f"{int(age_seconds / SECONDS_PER_HOUR)} hours ago"
         else:
             return f"{int(age_seconds / SECONDS_PER_DAY)} days ago"
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return "N/A"

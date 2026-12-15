@@ -191,7 +191,9 @@ def _parse_resolver(resolver) -> Optional[Dict]:
         count = _as_number(count)
         if count is not None:
             category = category if category in RESOLVER_CATEGORIES else 'other'
-            queries[category] = round(queries.get(category, 0.0) + count, 2)
+            total = queries.get(category, 0.0) + count
+            if math.isfinite(total):
+                queries[category] = round(total, 2)
     primary = resolver.get('primary')
     if primary not in RESOLVER_CATEGORIES:
         primary = 'other' if isinstance(primary, str) else None
@@ -238,11 +240,14 @@ def build_exit_dns_health_map(exit_dns_health_data: Optional[Dict]) -> Dict[str,
     Build fingerprint -> DNS health result map for O(1) per-relay lookup.
     Preserves full API data per relay for troubleshooting display.
     """
-    if not exit_dns_health_data or 'results' not in exit_dns_health_data:
+    if not isinstance(exit_dns_health_data, dict):
+        return {}
+    results = exit_dns_health_data.get('results')
+    if not isinstance(results, list):
         return {}
 
     health_map = {}
-    for result in exit_dns_health_data.get('results', []):
+    for result in results:
         if not isinstance(result, dict):
             continue
         fp = result.get('exit_fingerprint')
@@ -307,16 +312,19 @@ def attach_exit_dns_health_to_relays(relays: List[Dict], health_map: Dict[str, D
     # Build fp->(nickname, country) map for first_hop display (O(n) once)
     relay_info_map = {}
     for r in relays:
-        fp = r.get('fingerprint', '').upper()
+        raw_fp = r.get('fingerprint')
+        fp = raw_fp.upper() if isinstance(raw_fp, str) else ''
         if fp:
             relay_info_map[fp] = (r.get('nickname', ''), r.get('country', ''))
 
     for relay in relays:
-        if 'Exit' not in relay.get('flags', []):
+        flags = relay.get('flags')
+        if not isinstance(flags, (list, tuple, set)) or 'Exit' not in flags:
             relay['exit_dns_health_status'] = None
             continue
 
-        fp = relay.get('fingerprint', '').upper()
+        raw_fp = relay.get('fingerprint')
+        fp = raw_fp.upper() if isinstance(raw_fp, str) else ''
         entry = health_map.get(fp)
         if not entry:
             relay.update(_make_untested_defaults())

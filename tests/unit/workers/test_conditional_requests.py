@@ -139,6 +139,19 @@ def test_304_refreshes_cache_mtime_and_leaves_timestamp():
     assert fetch.calls[0]["headers"]["If-Modified-Since"] == LAST_MODIFIED
 
 
+def test_304_tolerates_utime_oserror():
+    workers._save_cache("onionoo_details", DOCUMENT)
+    workers._write_timestamp("onionoo_details", LAST_MODIFIED)
+
+    fetch = _fetch([{"error": _http_304()}])
+    with patch.object(workers, "_fetch_url_with_total_timeout", fetch), \
+         patch("allium.lib.workers.os.utime", side_effect=PermissionError("read-only cache")):
+        result = workers._fetch_with_cache_fallback(
+            URL, workers.DETAILS_CONFIG, progress_logger=lambda message: None)
+
+    assert result == DOCUMENT
+
+
 def test_failed_cache_save_writes_no_timestamp():
     fetch = _fetch([{"body": BODY, "last_modified": LAST_MODIFIED}])
     with patch.object(workers, "_fetch_url_with_total_timeout", fetch), \

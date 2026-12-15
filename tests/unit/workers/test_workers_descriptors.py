@@ -5,7 +5,11 @@ import copy
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
-from allium.lib.workers import fetch_collector_descriptors
+from allium.lib.workers import (
+    _is_valid_descriptor_file_entry,
+    _validate_descriptors_cache,
+    fetch_collector_descriptors,
+)
 
 BASE_URL = "https://collector.torproject.org/recent/relay-descriptors/server-descriptors/"
 
@@ -361,3 +365,61 @@ def test_fresh_degraded_fresh_sequence_preserves_pending_then_confirms():
     assert third_result["source_freshness"] == "fresh"
     assert fp_old not in third_result["family_cert_fingerprints"]
     assert fp_old not in third_result["hf_transition_state"]["pending_no_cert"]
+
+
+def test_malformed_file_cache_entries_are_ignored_and_refetched():
+    fp = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    key = "11" * 32
+    published = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    filename = _recent_filename(hours_ago=1, minutes_offset=0)
+    url = f"{BASE_URL}{filename}"
+    content = _descriptor_text(fp, published, with_family_cert=True, family_key_hex=key).encode("utf-8")
+
+    # Non-dict top-level file cache must be recovered cleanly
+    run_list_cache = _run_with_mocks(
+        initial_store={"collector_descriptors_files": ["corrupt"]},
+        listing_filenames=[filename],
+        file_contents={url: content},
+    )
+    assert fp in run_list_cache["result"]["family_cert_fingerprints"]
+
+    # Corrupt per-file entry (non-string cert element or non-string cert_keys value) must refetch
+    assert _is_valid_descriptor_file_entry({"cert": [123], "no_cert": [], "cert_keys": {}}) is False
+    assert _is_valid_descriptor_file_entry({"cert": [], "no_cert": [], "cert_keys": {fp: [key]}}) is False
+    assert _is_valid_descriptor_file_entry({
+        "cert": [], "no_cert": [], "cert_keys": {}, "cert_published": {123: published},
+    }) is False
+    assert _is_valid_descriptor_file_entry({
+        "cert": [], "no_cert": [], "cert_keys": {}, "cert_published": {fp: 123},
+    }) is False
+    run_bad_entry = _run_with_mocks(
+        initial_store={"collector_descriptors_files": {
+            filename: {"cert": [123], "no_cert": [], "cert_keys": {fp: [key]}}
+        }},
+        listing_filenames=[filename],
+        file_contents={url: content},
+    )
+    assert run_bad_entry["result"]["family_cert_groups"] == {key: [fp]}
+
+
+def test_validate_descriptors_cache_rejects_non_string_members():
+    assert _validate_descriptors_cache({
+        "family_cert_fingerprints": [123],
+        "all_seen_fingerprints": [],
+        "family_cert_groups": {},
+    }) is False
+    assert _validate_descriptors_cache({
+        "family_cert_fingerprints": [],
+        "all_seen_fingerprints": [None],
+        "family_cert_groups": {},
+    }) is False
+    assert _validate_descriptors_cache({
+        "family_cert_fingerprints": [],
+        "all_seen_fingerprints": [],
+        "family_cert_groups": [],
+    }) is False
+    assert _validate_descriptors_cache({
+        "family_cert_fingerprints": [],
+        "all_seen_fingerprints": [],
+        "family_cert_groups": {"k": [123]},
+    }) is False

@@ -8,7 +8,7 @@ from allium.lib.charts.series import (
     MBIT, active_ratio, family_key, network_ratio_bands, network_uptime, operator_throughput, operator_uptime,
     peer_medians, points, throughput, uptime_points,
 )
-from allium.lib.uptime_utils import _block_uptime_percentage_and_datapoints, uptime_windows
+from allium.lib.uptime_utils import _block_uptime_percentage_and_datapoints, _last_hours_credit, uptime_windows
 
 from .fixtures import DAY, T0, block, history, relay
 
@@ -496,3 +496,35 @@ def test_peer_medians_by_role_and_family_skip_quiet_relays():
                   relay("C", effective_family=["A", "C"])]
     _roles, families = peer_medians(relays, bandwidth_map)  # on days with 3 members, as for the family as a whole
     assert families == {("A", "B", "C"): (3, pytest.approx({T0: 1.1, T0 + timedelta(days=1): 1.2}))}
+
+
+def test_points_and_uptime_reject_invalid_intervals_and_out_of_range_samples():
+    assert points(block([10, 20], interval=0)) == {}
+    assert points(block([10, 20], interval=-60)) == {}
+    assert points(block([10, 20], interval=10 ** 400)) == {}
+    assert points(block([10, 20], interval=10 ** 20)) == {}
+    assert throughput({"write_history": {"1_month": block([10, 20], interval=0)},
+                       "read_history": {"1_month": block([10, 20], interval=0)}}, "1_month") is None
+
+    bad_raw = block([999, 1500, 999], first="2026-09-01 02:00:00", interval=14400, factor=1 / 999.0)
+    pts = uptime_points(bad_raw, "1_month", {})
+    assert len(pts) == 2
+
+    too_high_scale = block([500, 999], first="2026-09-01 02:00:00", interval=14400, factor=0.002)
+    pts_scaled = uptime_points(too_high_scale, "1_month", {})
+    assert list(pts_scaled.values()) == [pytest.approx(100.0)]
+
+
+def test_uptime_windows_and_last_hours_credit_tolerate_malformed_inputs():
+    assert uptime_windows([]) == {}
+    result = uptime_windows({"relays_published": "2026-09-30 12:00:00", "relays": "bad"})
+    assert "1_month" in result
+
+    block_end = int(datetime(2026, 9, 29, 12, tzinfo=timezone.utc).timestamp())
+    r = {"last_seen": "2026-09-29 14:00:00", "flags": "Running"}
+    bad_fine = {"first": "2026-09-29 12:00:00", "interval": 3600, "factor": True, "values": [999]}
+    credit = _last_hours_credit(block_end, 14400, r, bad_fine, "Running")
+    assert credit == 0.0
+
+    bad_flag_credit = _last_hours_credit(block_end, 14400, r, None, None)
+    assert bad_flag_credit > 0.0

@@ -5,6 +5,7 @@ Monitor directory authority health and status.
 Provides latency checks and voting participation metrics.
 """
 
+import contextlib
 import socket
 import time
 import concurrent.futures
@@ -135,12 +136,7 @@ class AuthorityMonitor:
             dict: Health status for this authority
         """
         from urllib.parse import urlparse
-        
-        # Parse endpoint to get host and port
-        parsed = urlparse(endpoint)
-        host = parsed.hostname
-        port = parsed.port or (443 if parsed.scheme == 'https' else 80)
-        
+
         start_time = time.time()
         status = {
             'online': False,
@@ -148,16 +144,21 @@ class AuthorityMonitor:
             'status_code': None,
             'error': None,
         }
-        
+
         try:
+            # Parse endpoint to get host and port
+            parsed = urlparse(endpoint)
+            host = parsed.hostname
+            port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+            if not host:
+                raise ValueError("Invalid authority endpoint")
+
             # Use TCP socket connection to measure latency
-            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            sock.settimeout(self.timeout)
-            
-            result = sock.connect_ex((host, port))
-            latency_ms = (time.time() - start_time) * 1000
-            sock.close()
-            
+            with contextlib.closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as sock:
+                sock.settimeout(self.timeout)
+                result = sock.connect_ex((host, port))
+                latency_ms = (time.time() - start_time) * 1000
+
             status.update(
                 online=result == 0,
                 latency_ms=round(latency_ms, 1),

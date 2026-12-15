@@ -19,7 +19,7 @@ import math
 import re
 from collections import defaultdict
 from typing import Dict, Optional, List, Tuple
-from datetime import datetime
+from datetime import datetime, timezone
 
 from .string_utils import URL_FIELD_TOKEN_RE
 
@@ -1621,12 +1621,14 @@ def calculate_aroi_validation_metrics(
 
 def _format_timestamp(timestamp_str):
     """Format ISO timestamp to human-readable format."""
-    if not timestamp_str:
+    if not timestamp_str or not isinstance(timestamp_str, str):
         return 'Unknown'
     try:
         dt = datetime.fromisoformat(timestamp_str.replace('Z', '+00:00'))
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone.utc)
         return dt.strftime('%Y-%m-%d %H:%M UTC')
-    except (ValueError, AttributeError):
+    except (ValueError, TypeError, AttributeError, OverflowError):
         return timestamp_str
 
 

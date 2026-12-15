@@ -205,7 +205,15 @@ def test_public_base_rejects_unstable_components():
     with pytest.raises(ValueError):
         public_base_url("https://user:pass@example.test/")
     with pytest.raises(ValueError):
+        public_base_url("https://@example.test/")
+    with pytest.raises(ValueError):
         public_base_url("https://example.test/?preview=1")
+    with pytest.raises(ValueError):
+        public_base_url("https://example.test\n/metrics")
+    with pytest.raises(ValueError):
+        public_base_url("https://example.test:0/")
+    assert root_relative_base_prefix("/tor-metrics\n") is None
+    assert root_relative_base_prefix("/tor-metrics ") is None
 
 
 @pytest.mark.parametrize("min_files", [1, 256], ids=["pool", "in_process"])
